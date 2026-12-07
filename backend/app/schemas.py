@@ -8,6 +8,75 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+TraceStatus = Literal["VERIFIED", "MISSING_TEST", "CANDIDATE", "ORPHAN", "UNIMPLEMENTED"]
+
+
+class SymbolNode(BaseModel):
+    """Canonical cross-language symbol representation."""
+
+    name: str
+    file_path: str
+    language: Literal["python", "typescript", "javascript"] = "python"
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
+    trace_tags: list[str] = Field(default_factory=list)
+    docstring: str = ""
+    normalized_text: str = ""
+    called_symbols: list[str] = Field(default_factory=list)
+    has_assertions: bool = False
+    is_test: bool = False
+
+
+class StoryACCoverage(BaseModel):
+    """Per-AC traceability summary inside StoryTraceSummary."""
+
+    ac_id: str
+    text: str
+    status: TraceStatus
+    matched_symbols: list[str] = Field(default_factory=list)
+
+
+class StoryLinkedFunction(BaseModel):
+    """Linked implementation function summary for story popup."""
+
+    name: str
+    file_path: str
+    start_line: int = Field(ge=1)
+    score: float = Field(ge=0.0, le=1.0)
+    status: TraceStatus
+
+
+class StoryLinkedTest(BaseModel):
+    """Linked unit test fixture summary for story popup."""
+
+    name: str
+    file_path: str
+    start_line: int = Field(ge=1)
+    has_assertions: bool = False
+    status: TraceStatus
+
+
+class StoryTraceSummary(BaseModel):
+    """Bidirectional story-centric traceability summary."""
+
+    story_id: str
+    title: str
+    status: TraceStatus
+    ac_coverage: list[StoryACCoverage] = Field(default_factory=list)
+    linked_functions: list[StoryLinkedFunction] = Field(default_factory=list)
+    linked_tests: list[StoryLinkedTest] = Field(default_factory=list)
+
+
+class StoryTraceRequest(BaseModel):
+    """Request for story-centric bidirectional traceability details."""
+
+    story_id: str
+    story: StoryRef | None = None
+    stories: list[StoryRef] = Field(default_factory=list)
+    workspace_path: str | None = None
+    target_file: str | None = None
+    file_content: str | None = None
+
 
 class StoryRef(BaseModel):
     story_id: str
@@ -89,6 +158,7 @@ class FunctionTraceStatus(BaseModel):
         description="Invocations extracted from AST body for call-graph validation",
     )
     rationale: str = ""
+    is_stub: bool = False
 
 
 class FileTraceRequest(BaseModel):
@@ -137,6 +207,7 @@ class GraphResponse(BaseModel):
         default_factory=list,
         description="Acceptance criteria verified for the active viewport story",
     )
+    rationale: str | None = None
     latency_ms: float = 0.0
     analysed_at: datetime
 

@@ -195,6 +195,14 @@
     "Transmit encrypted payload to designated S3 bucket endpoint",
     "Return upload confirmation receipt with object version ID"
   ]
-}
-
+},
+  {
+    "story_id": "STORY-122",
+    "user_story": "As a finance manager, I want foreign currency converted with a standard markup fee for international orders.",
+    "acceptance_criteria": [
+      "Fetch foreign exchange rate for target currency code",
+      "Apply percentage markup margin to base exchange rate",
+      "Calculate converted total and format with ISO currency symbol"
+    ]
+  }
 ]

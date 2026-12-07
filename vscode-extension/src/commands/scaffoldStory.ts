@@ -296,14 +296,17 @@ export async function runScaffoldStoryCommand(targetStoryId?: string): Promise<v
     if (matched) {
       const res = await scaffoldFilesForStory(matched, rootUri, true);
       const confStr = `${(res.confidence * 100).toFixed(1)}%`;
-      const action = await vscode.window.showInformationMessage(
-        `⚡ INT8 AI Scaffolded ${matched.story_id} -> src/${res.moduleName}.py & tests/test_${res.moduleName}.py (Cosine: ${confStr})`,
-        "Open Test File"
-      );
-      if (action === "Open Test File") {
-        const testDoc = await vscode.workspace.openTextDocument(res.testUri);
-        await vscode.window.showTextDocument(testDoc, { preview: false });
-      }
+      void vscode.window
+        .showInformationMessage(
+          `⚡ INT8 AI Scaffolded ${matched.story_id} -> src/${res.moduleName}.py & tests/test_${res.moduleName}.py (Cosine: ${confStr})`,
+          "Open Test File"
+        )
+        .then(async (action) => {
+          if (action === "Open Test File") {
+            const testDoc = await vscode.workspace.openTextDocument(res.testUri);
+            await vscode.window.showTextDocument(testDoc, { preview: false });
+          }
+        });
       return;
     }
   }

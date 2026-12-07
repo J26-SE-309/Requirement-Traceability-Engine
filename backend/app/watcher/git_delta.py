@@ -189,3 +189,166 @@ def get_modified_functions(
     elapsed_ms = (time.perf_counter() - t0) * 1000
     logger.debug("Git delta + AST for %s: %d modified functions in %.2fms", path.name, len(modified), elapsed_ms)
     return modified, elapsed_ms
+
+
+SUPPORTED_STAGED_EXTENSIONS = {".py", ".ts", ".tsx", ".js", ".jsx"}
+_SKIP_STAGED_DIRS = {".git", ".venv", "venv", "node_modules", ".pytest_cache", "__pycache__", "out", "dist"}
+
+
+def get_staged_files(
+    repo_root: Path | str,
+    timeout_sec: float = 0.5,
+) -> list[Path]:
+    """Return workspace-resolved paths of staged Added/Copied/Modified supported source files."""
+    root = Path(repo_root).resolve()
+    try:
+        proc = subprocess.run(
+            ["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+            check=False,
+        )
+    except Exception as e:
+        logger.debug("git diff --cached --name-only failed in %s: %s", root, e)
+        return []
+
+    if proc.returncode != 0 or not proc.stdout:
+        return []
+
+    staged_paths: list[Path] = []
+    for raw_line in proc.stdout.splitlines():
+        rel = raw_line.strip()
+        if not rel:
+            continue
+        p = Path(rel)
+        if p.suffix.lower() not in SUPPORTED_STAGED_EXTENSIONS:
+            continue
+        if any(part in _SKIP_STAGED_DIRS for part in p.parts):
+            continue
+        staged_paths.append((root / p).resolve())
+    return staged_paths
+
+
+def parse_staged_diff_hunks(diff_output: str) -> dict[str, list[tuple[int, int]]]:
+    """Parse multi-file `git diff --cached -U0` output into {posix_rel_path: [(start, end), ...]}."""
+    hunks_by_file: dict[str, list[tuple[int, int]]] = {}
+    current_file: str | None = None
+
+    for line in diff_output.splitlines():
+        if line.startswith("+++ "):
+            target = line[4:].strip()
+            if target == "/dev/null":
+                current_file = None
+                continue
+            if target.startswith('"') and target.endswith('"'):
+                target = target[1:-1]
+            if target.startswith("b/"):
+                target = target[2:]
+            current_file = target.replace("\\", "/")
+            hunks_by_file.setdefault(current_file, [])
+        elif line.startswith("@@") and current_file is not None:
+            match = HUNK_PATTERN.match(line)
+            if not match:
+                continue
+            new_start = int(match.group(1))
+            count_str = match.group(2)
+            new_count = int(count_str) if count_str is not None else 1
+            if new_count == 0:
+                hunks_by_file[current_file].append((max(1, new_start), max(1, new_start)))
+            else:
+                hunks_by_file[current_file].append((new_start, new_start + new_count - 1))
+
+    return hunks_by_file
+
+
+def get_staged_hunk_ranges(
+    repo_root: Path | str,
+    file_paths: Sequence[Path | str] | None = None,
+    timeout_sec: float = 0.5,
+) -> dict[str, list[tuple[int, int]]]:
+    """Execute `git diff --cached -U0` and return hunk intervals keyed by POSIX relative path."""
+    root = Path(repo_root).resolve()
+    cmd = ["git", "diff", "--cached", "-U0", "--diff-filter=ACM"]
+    if file_paths:
+        cmd.append("--")
+        for fp in file_paths:
+            cmd.append(str(fp))
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+            check=False,
+        )
+    except Exception as e:
+        logger.debug("git diff --cached -U0 failed in %s: %s", root, e)
+        return {}
+
+    if proc.returncode != 0 or not proc.stdout:
+        return {}
+
+    return parse_staged_diff_hunks(proc.stdout)
+
+
+def _parse_symbols_for_staged_file(file_path: Path) -> list[ParsedSymbol]:
+    """Parse AST symbols for a supported staged file (Python, and TS/JS when parser is available)."""
+    suffix = file_path.suffix.lower()
+    if suffix == ".py":
+        return parse_python_symbols(file_path)
+
+    if suffix in {".ts", ".tsx", ".js", ".jsx"}:
+        try:
+            from app.parsers.ts_ast import parse_ts_symbols  # type: ignore
+
+            return parse_ts_symbols(file_path)
+        except ImportError:
+            logger.debug("TS/JS AST parser not yet installed; skipping %s", file_path.name)
+            return []
+        except Exception as e:
+            logger.debug("TS/JS AST parse failed for %s: %s", file_path.name, e)
+            return []
+
+    return []
+
+
+def get_staged_modified_symbols(
+    repo_root: Path | str,
+    timeout_sec: float = 0.5,
+) -> tuple[list[ParsedSymbol], list[Path], float]:
+    """Isolate ONLY AST symbols overlapping staged Git hunks across supported files."""
+    t0 = time.perf_counter()
+    root = Path(repo_root).resolve()
+    staged_files = get_staged_files(root, timeout_sec=timeout_sec)
+    if not staged_files:
+        return [], [], round((time.perf_counter() - t0) * 1000, 2)
+
+    hunks_by_rel = get_staged_hunk_ranges(root, staged_files, timeout_sec=timeout_sec)
+    overlapping_symbols: list[ParsedSymbol] = []
+
+    for abs_path in staged_files:
+        if not abs_path.exists() or not abs_path.is_file():
+            continue
+        try:
+            rel_posix = abs_path.relative_to(root).as_posix()
+        except ValueError:
+            rel_posix = abs_path.as_posix()
+
+        symbols = _parse_symbols_for_staged_file(abs_path)
+        if not symbols:
+            continue
+
+        ranges = hunks_by_rel.get(rel_posix, [])
+        if ranges:
+            overlapping_symbols.extend(filter_symbols_by_delta(symbols, ranges))
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+    return overlapping_symbols, staged_files, elapsed_ms

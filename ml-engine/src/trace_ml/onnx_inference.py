@@ -90,8 +90,6 @@ class ONNXEmbedder:
 
     @staticmethod
     def mean_pooling(token_embeddings: np.ndarray, attention_mask: np.ndarray) -> np.ndarray:
-        """Compute mean pooling over token embeddings taking attention mask into account.
-        """
        
         input_mask_expanded = np.expand_dims(attention_mask, -1).astype(np.float32)
         sum_embeddings = np.sum(token_embeddings * input_mask_expanded, axis=1)
@@ -140,8 +138,7 @@ def calculate_cosine_similarity(
     vec_a: np.ndarray | Sequence[float],
     vec_b: np.ndarray | Sequence[float],
 ) -> float:
-    """Calculate cosine similarity between two vectors.
-    """
+  
     a = np.asarray(vec_a, dtype=np.float32).flatten()
     b = np.asarray(vec_b, dtype=np.float32).flatten()
 

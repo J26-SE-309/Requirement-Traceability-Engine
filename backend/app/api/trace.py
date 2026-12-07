@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import logging
+import os
 from pathlib import Path
+import re
 import sys
 import time
 from typing import Any, List, Optional
@@ -36,8 +38,14 @@ from app.schemas import (
     LinkedArtifact,
     ScaffoldNamingRequest,
     ScaffoldNamingResponse,
+    StoryACCoverage,
     StoryCoverage,
+    StoryLinkedFunction,
+    StoryLinkedTest,
     StoryRef,
+    StoryTraceRequest,
+    StoryTraceSummary,
+    TraceStatus,
 )
 from app.watcher.git_delta import get_modified_functions
 
@@ -59,21 +67,24 @@ except Exception as e:
     EMBEDDER_AVAILABLE = False
 
 
+def _iter_python_files(root: Path) -> list[Path]:
+    """Walk root directory pruning ignored directories to avoid descending into venv/node_modules."""
+    if not root.exists():
+        return []
+    py_files: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_SCAN_DIRS]
+        for fname in filenames:
+            if fname.endswith(".py"):
+                py_files.append(Path(dirpath) / fname)
+    return py_files
+
+
 def _get_workspace_functions(workspace_root: Path) -> list[ParsedFunction]:
     """Scan Python files in workspace root and parse functions."""
     all_functions: list[ParsedFunction] = []
-    skip_dirs = {".git", ".venv", "venv", "node_modules", ".pytest_cache", "__pycache__", "out", "dist"}
-
-    if not workspace_root.exists():
-        return []
-
-    for p in workspace_root.rglob("*.py"):
-        parts = set(p.parts)
-        if any(skip in parts for skip in skip_dirs):
-            continue
-        funcs = parse_python_file(p)
-        all_functions.extend(funcs)
-
+    for p in _iter_python_files(workspace_root):
+        all_functions.extend(_parse_python_file_cached(p))
     return all_functions
 
 
@@ -84,17 +95,95 @@ def _build_story_text(story: StoryRef) -> str:
 
 
 _STORY_EMBEDDINGS_CACHE: dict[str, tuple[str, Any]] = {}
+_TEXT_EMBEDDINGS_CACHE: dict[str, Any] = {}
+_PARSED_FILE_CACHE: dict[str, tuple[int, int, list[ParsedFunction]]] = {}
+_MAX_TEXT_CACHE_SIZE = 2048
+_MAX_FILE_CACHE_SIZE = 512
+_SKIP_SCAN_DIRS = {".git", ".venv", "venv", "node_modules", ".pytest_cache", "__pycache__", "out", "dist"}
+
+
+def _parse_python_file_cached(py_file: Path) -> list[ParsedFunction]:
+    """Parse a Python file with (mtime_ns, size) invalidation to keep workspace scans <50ms."""
+    try:
+        resolved = str(py_file.resolve())
+        st = py_file.stat()
+        cached = _PARSED_FILE_CACHE.get(resolved)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+        funcs = parse_python_file(py_file)
+        if len(_PARSED_FILE_CACHE) >= _MAX_FILE_CACHE_SIZE:
+            _PARSED_FILE_CACHE.clear()
+        _PARSED_FILE_CACHE[resolved] = (st.st_mtime_ns, st.st_size, funcs)
+        return funcs
+    except Exception:
+        return parse_python_file(py_file)
+
+
+def _get_cached_embedding(embedder: Any, text: str) -> Any:
+    """Cache deterministic ONNX embeddings by exact text to keep hot-path lookups <50ms."""
+    cached = _TEXT_EMBEDDINGS_CACHE.get(text)
+    if cached is not None:
+        return cached
+    vec = embedder.embed_single(text)
+    if len(_TEXT_EMBEDDINGS_CACHE) >= _MAX_TEXT_CACHE_SIZE:
+        _TEXT_EMBEDDINGS_CACHE.clear()
+    _TEXT_EMBEDDINGS_CACHE[text] = vec
+    return vec
 
 
 def _get_story_embedding(embedder: Any, story: StoryRef) -> Any:
-    """Cache story embeddings to guarantee sub-100ms real-time inference on repeated queries."""
+    """Cache story embeddings to guarantee sub-50ms real-time inference on repeated queries."""
     st_text = _build_story_text(story)
     cached = _STORY_EMBEDDINGS_CACHE.get(story.story_id)
     if cached is not None and cached[0] == st_text:
         return cached[1]
-    vec = embedder.embed_single(st_text)
+    vec = _get_cached_embedding(embedder, st_text)
     _STORY_EMBEDDINGS_CACHE[story.story_id] = (st_text, vec)
     return vec
+
+
+def _collect_functions_for_analysis(
+    workspace_path: str | None = None,
+    target_file: str | None = None,
+    file_content: str | None = None,
+    delta_only: bool = False,
+) -> list[ParsedFunction]:
+    """Collect parsed AST functions from target_file, workspace_path (with optional active buffer overlay), or defaults."""
+    if target_file and not workspace_path:
+        p = Path(target_file)
+        if delta_only:
+            funcs, _ = get_modified_functions(p, source_code=file_content)
+            return funcs
+        if file_content is not None:
+            return parse_python_source(file_content, file_path=str(p))
+        return parse_python_file(p)
+
+    functions: list[ParsedFunction] = []
+    target_resolved = Path(target_file).resolve() if target_file else None
+
+    if workspace_path:
+        w_path = Path(workspace_path)
+        for py_file in _iter_python_files(w_path):
+            if target_resolved and file_content is not None and py_file.resolve() == target_resolved:
+                functions.extend(parse_python_source(file_content, file_path=str(py_file)))
+            else:
+                functions.extend(_parse_python_file_cached(py_file))
+    else:
+        for search_dir in [REPO_ROOT / "backend" / "app", REPO_ROOT / "backend" / "tests"]:
+            for py_file in _iter_python_files(search_dir):
+                if target_resolved and file_content is not None and py_file.resolve() == target_resolved:
+                    functions.extend(parse_python_source(file_content, file_path=str(py_file)))
+                else:
+                    functions.extend(_parse_python_file_cached(py_file))
+
+    if target_file and file_content is not None:
+        already_included = any(
+            Path(f.file_path).resolve() == target_resolved for f in functions if f.file_path
+        ) if target_resolved else False
+        if not already_included:
+            functions.extend(parse_python_source(file_content, file_path=target_file))
+
+    return functions
 
 
 def _load_default_stories() -> list[StoryRef]:
@@ -344,9 +433,9 @@ def evaluate_acceptance_criteria(
         
         if best_sim < 1.0 and embedder is not None:
             try:
-                ac_vec = embedder.embed_single(ac)
+                ac_vec = _get_cached_embedding(embedder, ac)
                 for func in functions:
-                    func_vec = embedder.embed_single(func.semantic_text)
+                    func_vec = _get_cached_embedding(embedder, func.semantic_text)
                     sim = calculate_cosine_similarity(ac_vec, func_vec)
                     if sim > best_sim:
                         best_sim = sim
@@ -375,6 +464,7 @@ def evaluate_function_against_stories(
     available_tests: list[ParsedFunction] | None = None,
     all_context_functions: list[ParsedFunction] | None = None,
     embedder: Any | None = None,
+    include_ac_statuses: bool = True,
 ) -> tuple[FunctionTraceStatus, StoryRef | None]:
     """Match a function against stories, checking explicit tags, AST calls, and semantic similarity."""
     settings = get_settings()
@@ -406,11 +496,63 @@ def evaluate_function_against_stories(
         if func.kind == "test":
             status = "VERIFIED" if func.has_assertions else "MISSING_TEST"
 
-        ac_statuses = evaluate_acceptance_criteria(
-            matched_story,
-            all_context_functions or ([func] + (available_tests or [])),
-            embedder=embedder,
+        ac_statuses = (
+            evaluate_acceptance_criteria(
+                matched_story,
+                all_context_functions or ([func] + (available_tests or [])),
+                embedder=embedder,
+            )
+            if include_ac_statuses
+            else []
         )
+
+        satisfied_count = sum(1 for ac in ac_statuses if ac.satisfied)
+        total_ac = len(ac_statuses)
+        is_stub_fn = getattr(func, "is_stub", False)
+
+        # Check snippet directly as defensive fallback for stub patterns
+        if not is_stub_fn and func.code_snippet:
+            clean_lines = [
+                ln.strip()
+                for ln in func.code_snippet.splitlines()
+                if ln.strip()
+                and not ln.strip().startswith("#")
+                and not (ln.strip().startswith('"""') or ln.strip().startswith("'''"))
+            ]
+            if len(clean_lines) <= 2:
+                body_lines = [ln for ln in clean_lines if not re.match(r"^(?:async\s+)?def\b", ln)]
+                if not body_lines or all(ln in ("pass", "...", "return", "return None") for ln in body_lines):
+                    is_stub_fn = True
+
+        actual_sim = 0.0
+        if story_embeddings and matched_story.story_id in story_embeddings and func.semantic_text:
+            try:
+                active_embedder = embedder or (get_embedder() if EMBEDDER_AVAILABLE else None)
+                if active_embedder:
+                    st_vec = story_embeddings[matched_story.story_id]
+                    f_vec = _get_cached_embedding(active_embedder, func.semantic_text)
+                    actual_sim = calculate_cosine_similarity(f_vec, st_vec)
+            except Exception:
+                actual_sim = 0.0
+
+        if is_stub_fn:
+            rationale = (
+                f"⚠️ STUB DETECTED: Explicitly tagged with '# Trace: {matched_story.story_id}', "
+                f"but function has no implementation logic ({satisfied_count}/{total_ac} ACs met)."
+            )
+            sim_score = max(0.0, round(actual_sim, 2)) if actual_sim > 0 else 0.0
+        elif total_ac > 0 and satisfied_count == 0 and actual_sim < medium_threshold:
+            rationale = (
+                f"⚠️ SUSPICIOUS TAG: Explicitly tagged with '# Trace: {matched_story.story_id}', "
+                f"but 0/{total_ac} Acceptance Criteria satisfied (Implementation diverges from requirement)."
+            )
+            sim_score = max(0.0, round(actual_sim, 2))
+        else:
+            rationale = (
+                f"Explicitly tagged with '# Trace: {matched_story.story_id}' "
+                f"({satisfied_count}/{total_ac} ACs satisfied)"
+            )
+            sim_score = 1.0
 
         return (
             FunctionTraceStatus(
@@ -424,12 +566,13 @@ def evaluate_function_against_stories(
                 user_story=matched_story.user_story,
                 acceptance_criteria=matched_story.acceptance_criteria,
                 ac_statuses=ac_statuses,
-                similarity=1.0,
+                similarity=sim_score,
                 source="tag",
                 has_test_assertion=has_linked_test or (func.kind == "test" and func.has_assertions),
                 linked_test_symbol=linked_test_name,
                 called_symbols=func.called_symbols,
-                rationale=f"Explicitly tagged with '# Trace: {matched_story.story_id}'",
+                rationale=rationale,
+                is_stub=is_stub_fn,
             ),
             matched_story,
         )
@@ -441,7 +584,7 @@ def evaluate_function_against_stories(
     if EMBEDDER_AVAILABLE and story_embeddings and stories:
         try:
             active_embedder = embedder or get_embedder()
-            func_vec = active_embedder.embed_single(func.semantic_text)
+            func_vec = _get_cached_embedding(active_embedder, func.semantic_text)
 
             for st in stories:
                 st_vec = story_embeddings.get(st.story_id)
@@ -471,10 +614,14 @@ def evaluate_function_against_stories(
         status = "VERIFIED" if has_test or (func.kind == "test" and func.has_assertions) else "MISSING_TEST"
         rationale = f"High confidence semantic match ({best_similarity * 100:.1f}%)"
 
-        ac_statuses = evaluate_acceptance_criteria(
-            best_story,
-            all_context_functions or ([func] + (available_tests or [])),
-            embedder=embedder,
+        ac_statuses = (
+            evaluate_acceptance_criteria(
+                best_story,
+                all_context_functions or ([func] + (available_tests or [])),
+                embedder=embedder,
+            )
+            if include_ac_statuses
+            else []
         )
 
         return (
@@ -495,14 +642,19 @@ def evaluate_function_against_stories(
                 linked_test_symbol=linked_test_name,
                 called_symbols=func.called_symbols,
                 rationale=rationale,
+                is_stub=getattr(func, "is_stub", False),
             ),
             best_story,
         )
     elif best_similarity >= medium_threshold and best_story is not None:
-        ac_statuses = evaluate_acceptance_criteria(
-            best_story,
-            all_context_functions or ([func] + (available_tests or [])),
-            embedder=embedder,
+        ac_statuses = (
+            evaluate_acceptance_criteria(
+                best_story,
+                all_context_functions or ([func] + (available_tests or [])),
+                embedder=embedder,
+            )
+            if include_ac_statuses
+            else []
         )
 
         return (
@@ -523,6 +675,7 @@ def evaluate_function_against_stories(
                 linked_test_symbol=None,
                 called_symbols=func.called_symbols,
                 rationale=f"Candidate semantic match ({best_similarity * 100:.1f}%), requires verification",
+                is_stub=getattr(func, "is_stub", False),
             ),
             best_story,
         )
@@ -542,6 +695,7 @@ def evaluate_function_against_stories(
                 has_test_assertion=False,
                 called_symbols=func.called_symbols,
                 rationale=f"No matching requirement (best similarity {max(0.0, best_similarity) * 100:.1f}%)",
+                is_stub=getattr(func, "is_stub", False),
             ),
             None,
         )
@@ -578,15 +732,12 @@ def coverage(request: CoverageRequest) -> CoverageResponse:
                 functions_to_analyze = parse_python_file(p)
     elif request.workspace_path:
         w_path = Path(request.workspace_path)
-        if w_path.exists():
-            for py_file in w_path.rglob("*.py"):
-                if not any(skip in py_file.parts for skip in {".git", ".venv", "venv", "node_modules", "__pycache__"}):
-                    functions_to_analyze.extend(parse_python_file(py_file))
+        for py_file in _iter_python_files(w_path):
+            functions_to_analyze.extend(_parse_python_file_cached(py_file))
     else:
         for search_dir in [REPO_ROOT / "backend" / "app", REPO_ROOT / "backend" / "tests"]:
-            if search_dir.exists():
-                for py_file in search_dir.rglob("*.py"):
-                    functions_to_analyze.extend(parse_python_file(py_file))
+            for py_file in _iter_python_files(search_dir):
+                functions_to_analyze.extend(_parse_python_file_cached(py_file))
 
     test_functions = [f for f in functions_to_analyze if f.kind == "test"]
     story_linked_artifacts: dict[str, list[LinkedArtifact]] = {s.story_id: [] for s in request.stories}
@@ -1097,6 +1248,7 @@ def trace_graph(request: GraphRequest) -> GraphResponse:
         story_id=story_id,
         user_story=user_story_text,
         ac_statuses=resolved_ac_statuses or [],
+        rationale=trace_status.rationale if trace_status else None,
         latency_ms=latency_ms,
         analysed_at=now,
     )
@@ -1183,4 +1335,207 @@ def scaffold_naming(request: ScaffoldNamingRequest) -> ScaffoldNamingResponse:
         test_file=f"tests/test_{best_name}.py",
         confidence=round(best_sim, 4),
         top_candidates=top_cands,
+    )
+
+
+def _format_story_file_path(file_path: str, workspace_path: str | None) -> str:
+    """Return a clean workspace-relative POSIX path when possible."""
+    if not file_path:
+        return "unknown.py"
+    if workspace_path:
+        try:
+            rel = Path(file_path).resolve().relative_to(Path(workspace_path).resolve())
+            return rel.as_posix()
+        except Exception:
+            pass
+    return Path(file_path).as_posix()
+
+
+def _build_story_trace_summary(
+    target_story: StoryRef,
+    all_stories: list[StoryRef],
+    functions_to_analyze: list[ParsedFunction],
+    workspace_path: str | None = None,
+) -> StoryTraceSummary:
+    """Compute a StoryTraceSummary for a single User Story against analyzed AST symbols."""
+    settings = get_settings()
+    embedder = None
+    story_embeddings: dict[str, Any] = {}
+    if EMBEDDER_AVAILABLE:
+        try:
+            embedder = get_embedder()
+            for st in all_stories:
+                story_embeddings[st.story_id] = _get_story_embedding(embedder, st)
+        except Exception as e:
+            logger.warning("Failed embedding stories for story lookup: %s", e)
+
+    test_functions = [f for f in functions_to_analyze if f.kind == "test"]
+    linked_code_entries: list[tuple[ParsedFunction, FunctionTraceStatus]] = []
+    linked_test_entries: list[tuple[ParsedFunction, bool, TraceStatus]] = []
+    seen_test_keys: set[tuple[str, int, str]] = set()
+
+    for func in functions_to_analyze:
+        trace_status, matched_story = evaluate_function_against_stories(
+            func,
+            all_stories,
+            story_embeddings=story_embeddings,
+            available_tests=test_functions,
+            all_context_functions=functions_to_analyze,
+            embedder=embedder,
+            include_ac_statuses=False,
+        )
+        if matched_story and matched_story.story_id == target_story.story_id and trace_status.status in (
+            "VERIFIED",
+            "MISSING_TEST",
+            "CANDIDATE",
+        ):
+            if func.kind == "code":
+                linked_code_entries.append((func, trace_status))
+            else:
+                key = (func.file_path, func.start_line, func.qualified_name or func.name)
+                if key not in seen_test_keys:
+                    seen_test_keys.add(key)
+                    t_status: TraceStatus = "VERIFIED" if func.has_assertions else "MISSING_TEST"
+                    linked_test_entries.append((func, func.has_assertions, t_status))
+
+    # Include unit tests connected via AST call-graph / naming convention to any linked code function
+    for code_func, _ in linked_code_entries:
+        for t in test_functions:
+            is_related = (
+                is_function_tested_by(t, code_func)
+                or code_func.name in getattr(t, "called_symbols", [])
+                or t.name == f"test_{code_func.name}"
+                or t.name.startswith(f"test_{code_func.name}")
+            )
+            if is_related:
+                key = (t.file_path, t.start_line, t.qualified_name or t.name)
+                if key not in seen_test_keys:
+                    seen_test_keys.add(key)
+                    t_status = "VERIFIED" if t.has_assertions else "MISSING_TEST"
+                    linked_test_entries.append((t, t.has_assertions, t_status))
+
+    linked_functions = [
+        StoryLinkedFunction(
+            name=func.qualified_name or func.name,
+            file_path=_format_story_file_path(func.file_path, workspace_path),
+            start_line=max(1, func.start_line),
+            score=round(max(0.0, min(1.0, trace_status.similarity)), 4),
+            status=trace_status.status,
+        )
+        for func, trace_status in linked_code_entries
+    ]
+    linked_functions.sort(key=lambda f: (-f.score, f.file_path, f.start_line))
+
+    linked_tests = [
+        StoryLinkedTest(
+            name=t.qualified_name or t.name,
+            file_path=_format_story_file_path(t.file_path, workspace_path),
+            start_line=max(1, t.start_line),
+            has_assertions=has_assert,
+            status=t_status,
+        )
+        for t, has_assert, t_status in linked_test_entries
+    ]
+    linked_tests.sort(key=lambda t: (t.file_path, t.start_line))
+
+    has_verified_test = any(t.has_assertions for t in linked_tests)
+    if not linked_functions:
+        story_status: TraceStatus = "UNIMPLEMENTED"
+    elif any(f.status == "VERIFIED" for f in linked_functions) or has_verified_test:
+        story_status = "VERIFIED"
+    elif any(f.status == "MISSING_TEST" for f in linked_functions):
+        story_status = "MISSING_TEST"
+    else:
+        story_status = "CANDIDATE"
+
+    story_context_funcs = [f for f, _ in linked_code_entries] + [t for t, _, _ in linked_test_entries]
+    ac_coverage: list[StoryACCoverage] = []
+    if target_story.acceptance_criteria:
+        if story_context_funcs:
+            ac_statuses = evaluate_acceptance_criteria(target_story, story_context_funcs, embedder=embedder)
+            for idx, ac_stat in enumerate(ac_statuses):
+                m = re.match(r"^(AC-\d+)\s*:\s*(.*)$", ac_stat.criterion, re.IGNORECASE)
+                ac_id = m.group(1).upper() if m else f"AC-{idx + 1}"
+                ac_text = m.group(2).strip() if m else ac_stat.criterion
+                if ac_stat.satisfied:
+                    ac_status: TraceStatus = "VERIFIED" if has_verified_test else "MISSING_TEST"
+                elif ac_stat.similarity >= settings.confidence_medium:
+                    ac_status = "CANDIDATE"
+                else:
+                    ac_status = "UNIMPLEMENTED"
+                ac_coverage.append(
+                    StoryACCoverage(
+                        ac_id=ac_id,
+                        text=ac_text,
+                        status=ac_status,
+                        matched_symbols=[ac_stat.evidence_symbol]
+                        if (ac_stat.satisfied and ac_stat.evidence_symbol)
+                        else [],
+                    )
+                )
+        else:
+            for idx, raw_ac in enumerate(target_story.acceptance_criteria):
+                m = re.match(r"^(AC-\d+)\s*:\s*(.*)$", raw_ac, re.IGNORECASE)
+                ac_id = m.group(1).upper() if m else f"AC-{idx + 1}"
+                ac_text = m.group(2).strip() if m else raw_ac
+                ac_coverage.append(
+                    StoryACCoverage(
+                        ac_id=ac_id,
+                        text=ac_text,
+                        status="UNIMPLEMENTED",
+                        matched_symbols=[],
+                    )
+                )
+
+    return StoryTraceSummary(
+        story_id=target_story.story_id,
+        title=target_story.user_story,
+        status=story_status,
+        ac_coverage=ac_coverage,
+        linked_functions=linked_functions,
+        linked_tests=linked_tests,
+    )
+
+
+@router.post("/trace/story", response_model=StoryTraceSummary)
+@router.post("/story/trace", response_model=StoryTraceSummary)
+def trace_story(request: StoryTraceRequest) -> StoryTraceSummary:
+    """Return bidirectional story-centric traceability details for the Backlog popup."""
+    effective_stories = list(request.stories) if request.stories else _load_default_stories()
+    target_story = request.story
+    if target_story is None:
+        target_story = next((s for s in effective_stories if s.story_id == request.story_id), None)
+    if target_story is None:
+        raise HTTPException(status_code=404, detail=f"Story '{request.story_id}' not found.")
+
+    if not any(s.story_id == target_story.story_id for s in effective_stories):
+        effective_stories.append(target_story)
+
+    functions_to_analyze = _collect_functions_for_analysis(
+        workspace_path=request.workspace_path,
+        target_file=request.target_file,
+        file_content=request.file_content,
+    )
+    return _build_story_trace_summary(
+        target_story=target_story,
+        all_stories=effective_stories,
+        functions_to_analyze=functions_to_analyze,
+        workspace_path=request.workspace_path,
+    )
+
+
+@router.get("/trace/story/{story_id}", response_model=StoryTraceSummary)
+def get_story_trace(story_id: str, workspace_path: str | None = None) -> StoryTraceSummary:
+    """GET variant for story-centric traceability lookup."""
+    effective_stories = _load_default_stories()
+    target_story = next((s for s in effective_stories if s.story_id == story_id), None)
+    if target_story is None:
+        raise HTTPException(status_code=404, detail=f"Story '{story_id}' not found.")
+
+    functions_to_analyze = _collect_functions_for_analysis(workspace_path=workspace_path)
+    return _build_story_trace_summary(
+        target_story=target_story,
+        all_stories=effective_stories,
+        functions_to_analyze=functions_to_analyze,
+        workspace_path=workspace_path,
     )

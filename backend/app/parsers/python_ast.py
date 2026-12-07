@@ -53,6 +53,7 @@ class ParsedSymbol:
     has_assertions: bool = False
     file_path: str = ""
     called_symbols: list[str] = field(default_factory=list)
+    is_stub: bool = False
 
     def __init__(
         self,
@@ -71,6 +72,7 @@ class ParsedSymbol:
         called_symbols: list[str] | None = None,
         start_line: int | None = None,
         end_line: int | None = None,
+        is_stub: bool = False,
     ) -> None:
         self.name = name
         self.line_start = line_start if line_start is not None else (start_line if start_line is not None else 1)
@@ -85,6 +87,7 @@ class ParsedSymbol:
         self.has_assertions = has_assertions
         self.file_path = file_path
         self.called_symbols = called_symbols if called_symbols is not None else []
+        self.is_stub = is_stub
 
     @property
     def start_line(self) -> int:
@@ -151,6 +154,40 @@ def _has_test_assertions(node: ast.AST) -> bool:
             elif isinstance(func, ast.Name):
                 if func.id.startswith("assert"):
                     return True
+    return False
+
+
+def _is_stub_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    
+    statements: list[ast.stmt] = []
+    for stmt in node.body:
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+            continue  
+        statements.append(stmt)
+
+    if not statements:
+        return True
+
+    if len(statements) == 1:
+        stmt = statements[0]
+        if isinstance(stmt, ast.Pass):
+            return True
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and stmt.value.value is ...:
+            return True
+        if isinstance(stmt, ast.Return) and (
+            stmt.value is None or (isinstance(stmt.value, ast.Constant) and stmt.value.value is None)
+        ):
+            return True
+        if isinstance(stmt, ast.Raise):
+            if isinstance(stmt.exc, ast.Name) and stmt.exc.id == "NotImplementedError":
+                return True
+            if (
+                isinstance(stmt.exc, ast.Call)
+                and isinstance(stmt.exc.func, ast.Name)
+                and stmt.exc.func.id == "NotImplementedError"
+            ):
+                return True
+
     return False
 
 
@@ -401,6 +438,8 @@ def parse_python_symbols(
                 called_symbols=called_symbols,
             )
 
+            is_stub = _is_stub_function(node)
+
             parsed_symbols.append(
                 ParsedSymbol(
                     name=node.name,
@@ -416,6 +455,7 @@ def parse_python_symbols(
                     has_assertions=has_assertions,
                     file_path=file_str,
                     called_symbols=called_symbols,
+                    is_stub=is_stub,
                 )
             )
 
@@ -467,6 +507,14 @@ def parse_python_symbols(
                                 explicit_traces.extend(_extract_story_ids_from_comment(comm))
                         is_test_sym = fn_name.startswith("test_") or fn_name.endswith("_test") or is_test_file
                         has_assert = any("assert " in bl for bl in block_slice)
+                        non_comments = [
+                            l.strip()
+                            for l in block_slice
+                            if l.strip() and not l.strip().startswith("#") and not l.strip().startswith('"""') and not l.strip().startswith("'''")
+                        ]
+                        is_stub_recovery = len(non_comments) <= 1 or all(
+                            re.match(r"^(?:async\s+)?def\b", l) or l in ("pass", "...", "return", "return None") for l in non_comments
+                        )
                         parsed_symbols.append(
                             ParsedSymbol(
                                 name=fn_name,
@@ -482,6 +530,7 @@ def parse_python_symbols(
                                 has_assertions=has_assert,
                                 file_path=file_str,
                                 called_symbols=[],
+                                is_stub=is_stub_recovery,
                             )
                         )
     except Exception as e:

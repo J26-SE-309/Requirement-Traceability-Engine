@@ -171,7 +171,13 @@ export class TraceCodeLensProvider implements vscode.CodeLensProvider {
             : `Cosine Sim: ${simStr}`;
           title = `🟢 [VERIFIED] ${storyId} via ${engineLabel} (${verifyNote})  [View Rationale]`;
         } else if (fn.status === "MISSING_TEST") {
-          title = `🟡 [MISSING TEST] ${storyId} | Test: ❌ Missing Assertion (${simStr})  [View Rationale]`;
+          if (fn.rationale && fn.rationale.includes("STUB DETECTED")) {
+            title = `🟡 [MISSING TEST] ${storyId} | ⚠️ Stub (No Implementation)  [View Rationale]`;
+          } else if (fn.rationale && fn.rationale.includes("SUSPICIOUS TAG")) {
+            title = `🟡 [MISSING TEST] ${storyId} | ⚠️ Tag Mismatch (0 ACs met)  [View Rationale]`;
+          } else {
+            title = `🟡 [MISSING TEST] ${storyId} | Test: ❌ Missing Assertion (${simStr})  [View Rationale]`;
+          }
         } else if (fn.status === "CANDIDATE") {
           title = `🔵 [CANDIDATE] ${storyId} (Cosine Sim: ${simStr})  [View Rationale]`;
         } else {

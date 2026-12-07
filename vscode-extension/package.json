@@ -22,6 +22,7 @@
     "onCommand:rte.showTraceGraph",
     "onCommand:rte.precommitCheck",
     "onCommand:rte.scaffoldStoryFiles",
+    "onCommand:rte.showStoryTraceQuickPick",
     "onView:rte.backlogView",
     "onView:rte.graphView"
   ],
@@ -46,6 +47,10 @@
       {
         "command": "rte.scaffoldStoryFiles",
         "title": "RTE: Scaffold Code & Tests from User Story"
+      },
+      {
+        "command": "rte.showStoryTraceQuickPick",
+        "title": "RTE: Show Story Traceability QuickPick"
       }
     ],
     "viewsContainers": {

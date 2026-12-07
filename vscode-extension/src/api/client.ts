@@ -17,6 +17,8 @@ import {
   ScaffoldGenerateResponse,
   ScaffoldNamingRequest,
   ScaffoldNamingResponse,
+  StoryTraceRequest,
+  StoryTraceSummary,
 } from "./types";
 
 export class TraceApiClient {
@@ -163,6 +165,18 @@ export class TraceApiClient {
         body: JSON.stringify(request),
       },
       4000
+    );
+  }
+
+  public async traceStory(request: StoryTraceRequest): Promise<StoryTraceSummary> {
+    return await this.fetchWithRetry<StoryTraceSummary>(
+      "/api/v1/trace/story",
+      {
+        method: "POST",
+        body: JSON.stringify(request),
+      },
+      2500,
+      1
     );
   }
 }

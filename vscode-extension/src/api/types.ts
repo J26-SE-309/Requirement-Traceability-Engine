@@ -33,6 +33,7 @@ export interface StoryCoverage {
   unlinked_artifact_count: number;
   has_linked_tests: boolean;
   trace_gaps: string[];
+  ac_statuses?: ACStatusItem[];
   model_version: string;
   analysed_at: string;
 }
@@ -41,7 +42,64 @@ export interface CoverageResponse {
   items: StoryCoverage[];
 }
 
+export type TraceStatus = "VERIFIED" | "MISSING_TEST" | "CANDIDATE" | "ORPHAN" | "UNIMPLEMENTED";
+
 export type FunctionTraceStatusKind = "VERIFIED" | "MISSING_TEST" | "CANDIDATE" | "ORPHAN";
+
+export interface SymbolNode {
+  name: string;
+  file_path: string;
+  language: "python" | "typescript" | "javascript";
+  start_line: number;
+  end_line: number;
+  trace_tags: string[];
+  docstring: string;
+  normalized_text: string;
+  called_symbols: string[];
+  has_assertions: boolean;
+  is_test: boolean;
+}
+
+export interface StoryTraceACItem {
+  ac_id: string;
+  text: string;
+  status: TraceStatus;
+  matched_symbols: string[];
+}
+
+export interface StoryTraceLinkedFunction {
+  name: string;
+  file_path: string;
+  start_line: number;
+  score: number;
+  status: TraceStatus;
+}
+
+export interface StoryTraceLinkedTest {
+  name: string;
+  file_path: string;
+  start_line: number;
+  has_assertions: boolean;
+  status: TraceStatus;
+}
+
+export interface StoryTraceSummary {
+  story_id: string;
+  title: string;
+  status: TraceStatus;
+  ac_coverage: StoryTraceACItem[];
+  linked_functions: StoryTraceLinkedFunction[];
+  linked_tests: StoryTraceLinkedTest[];
+}
+
+export interface StoryTraceRequest {
+  story_id: string;
+  story?: StoryRef | null;
+  stories?: StoryRef[];
+  workspace_path?: string | null;
+  target_file?: string | null;
+  file_content?: string | null;
+}
 
 export interface FunctionTraceStatus {
   name: string;
@@ -59,6 +117,7 @@ export interface FunctionTraceStatus {
   linked_test_symbol?: string | null;
   called_symbols?: string[];
   rationale: string;
+  is_stub?: boolean;
 }
 
 export interface FileTraceRequest {
@@ -120,6 +179,7 @@ export interface GraphResponse {
   story_id?: string | null;
   user_story?: string | null;
   ac_statuses?: ACStatusItem[];
+  rationale?: string | null;
   latency_ms?: number;
   analysed_at: string;
 }

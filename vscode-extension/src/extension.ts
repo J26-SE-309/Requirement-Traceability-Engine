@@ -278,6 +278,134 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
   context.subscriptions.push(showDetailsCmd);
+
+  // Command: rte.showStoryTraceQuickPick (Keyboard-first story traceability inspector)
+  const storyQuickPickCmd = vscode.commands.registerCommand(
+    "rte.showStoryTraceQuickPick",
+    async (storyIdArg?: string) => {
+      const stories = StoryManager.getInstance().getStories();
+      if (stories.length === 0) {
+        vscode.window.showWarningMessage("No user stories found in sprint backlog.");
+        return;
+      }
+
+      let targetStoryId = storyIdArg;
+      if (!targetStoryId) {
+        const pickedStory = await vscode.window.showQuickPick(
+          stories.map((st) => ({
+            label: `$(book) ${st.story_id}`,
+            description: `${(st.acceptance_criteria || []).length} ACs`,
+            detail: st.user_story,
+            storyId: st.story_id,
+          })),
+          {
+            title: "RTE: Inspect Story Traceability",
+            placeHolder: "Select a User Story to inspect linked code, tests, and ACs",
+          }
+        );
+        if (!pickedStory) {
+          return;
+        }
+        targetStoryId = pickedStory.storyId;
+      }
+
+      const summary = await backlogProvider.getStoryTraceSummary(targetStoryId, true);
+      if (!summary) {
+        vscode.window.showWarningMessage(`Unable to resolve traceability for ${targetStoryId}.`);
+        return;
+      }
+
+      interface TraceQuickPickAction extends vscode.QuickPickItem {
+        filePath?: string;
+        startLine?: number;
+        scaffoldStoryId?: string;
+      }
+
+      const qpItems: TraceQuickPickAction[] = [
+        {
+          label: `$(bookmark) ${summary.story_id} [${summary.status}]`,
+          detail: summary.title,
+        },
+      ];
+
+      if (summary.linked_functions.length === 0) {
+        qpItems.push({
+          label: "$(warning) UNIMPLEMENTED — No linked functions found",
+          kind: vscode.QuickPickItemKind.Separator,
+        });
+        qpItems.push({
+          label: "$(sparkle) Scaffold Starter Code",
+          description: `Generate src/ and tests/ for ${summary.story_id}`,
+          scaffoldStoryId: summary.story_id,
+        });
+      } else {
+        qpItems.push({
+          label: `Linked Functions (${summary.linked_functions.length})`,
+          kind: vscode.QuickPickItemKind.Separator,
+        });
+        for (const fn of summary.linked_functions) {
+          qpItems.push({
+            label: `$(symbol-function) ${fn.name}()`,
+            description: `${fn.file_path}:${fn.start_line} | score ${fn.score.toFixed(2)}`,
+            detail: `Status: ${fn.status} — Select to jump to code`,
+            filePath: fn.file_path,
+            startLine: fn.start_line,
+          });
+        }
+      }
+
+      if (summary.linked_tests.length > 0) {
+        qpItems.push({
+          label: `Linked Test Fixtures (${summary.linked_tests.length})`,
+          kind: vscode.QuickPickItemKind.Separator,
+        });
+        for (const t of summary.linked_tests) {
+          const assertText = t.has_assertions ? "Assertions OK" : "Missing Assertions";
+          qpItems.push({
+            label: `$(beaker) ${t.name}()`,
+            description: `${t.file_path}:${t.start_line} | ${assertText}`,
+            detail: `Status: ${t.status} — Select to jump to test`,
+            filePath: t.file_path,
+            startLine: t.start_line,
+          });
+        }
+      }
+
+      if (summary.ac_coverage.length > 0) {
+        qpItems.push({
+          label: `Acceptance Criteria (${summary.ac_coverage.length})`,
+          kind: vscode.QuickPickItemKind.Separator,
+        });
+        for (const ac of summary.ac_coverage) {
+          const icon = ac.status === "VERIFIED" ? "$(pass-filled)" : "$(circle-outline)";
+          qpItems.push({
+            label: `${icon} ${ac.ac_id}: ${ac.text}`,
+            description: ac.status,
+            detail:
+              ac.matched_symbols.length > 0
+                ? `Matched symbols: ${ac.matched_symbols.join(", ")}`
+                : "No matched symbols yet",
+          });
+        }
+      }
+
+      const chosen = await vscode.window.showQuickPick(qpItems, {
+        title: `RTE Traceability: ${summary.story_id} (${summary.status})`,
+        placeHolder: "Select a function or test to jump to editor location",
+      });
+
+      if (!chosen) {
+        return;
+      }
+
+      if (chosen.scaffoldStoryId) {
+        await vscode.commands.executeCommand("rte.scaffoldStoryFiles", chosen.scaffoldStoryId);
+      } else if (chosen.filePath) {
+        await backlogProvider.jumpToLocation(chosen.filePath, chosen.startLine || 1);
+      }
+    }
+  );
+  context.subscriptions.push(storyQuickPickCmd);
 }
 
 /**

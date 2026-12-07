@@ -710,7 +710,8 @@ export class TraceGraphPanelProvider implements vscode.WebviewViewProvider {
       const implTitle = document.getElementById('impl-title');
       const implCard = document.getElementById('impl-card');
       const fnName = data.active_function || 'function()';
-      implTitle.textContent = (fileName ? fileName + ' > ' : '') + fnName + '()';
+      const stubSuffix = (data.rationale && data.rationale.includes('STUB DETECTED')) ? ' [⚠️ Empty Stub]' : '';
+      implTitle.textContent = (fileName ? fileName + ' > ' : '') + fnName + '()' + stubSuffix;
 
       if (funcStatus === 'ORPHAN') {
         implCard.className = 'node-card card-implementation orphan';
@@ -782,13 +783,30 @@ export class TraceGraphPanelProvider implements vscode.WebviewViewProvider {
 
       // 4. Populate Link Rationale
       const rationaleText = document.getElementById('rationale-text');
-      if (storyId !== 'UNLINKED' && (funcStatus === 'VERIFIED' || funcStatus === 'MISSING_TEST')) {
-        const simScore = sim > 0 ? sim.toFixed(2) : '0.88';
-        rationaleText.textContent = 'High semantic similarity (' + simScore + ') found between User Story ACs and function docstrings.';
-      } else if (funcStatus === 'CANDIDATE') {
-        rationaleText.textContent = 'Candidate match (' + (sim * 100).toFixed(1) + '% similarity). Requires manual verification or trace directive.';
-      } else {
-        rationaleText.textContent = 'No matching requirement found above confidence ceiling (< 0.65). Symbol flagged as scope orphan.';
+      if (rationaleText) {
+        if (data.rationale) {
+          rationaleText.textContent = data.rationale;
+          if (data.rationale.includes('⚠️')) {
+            rationaleText.style.color = '#f85149';
+            rationaleText.style.fontWeight = '600';
+          } else {
+            rationaleText.style.color = 'var(--text-main)';
+            rationaleText.style.fontWeight = 'normal';
+          }
+        } else if (storyId !== 'UNLINKED' && (funcStatus === 'VERIFIED' || funcStatus === 'MISSING_TEST')) {
+          const simScore = sim > 0 ? sim.toFixed(2) : '0.88';
+          rationaleText.textContent = 'High semantic similarity (' + simScore + ') found between User Story ACs and function docstrings.';
+          rationaleText.style.color = 'var(--text-main)';
+          rationaleText.style.fontWeight = 'normal';
+        } else if (funcStatus === 'CANDIDATE') {
+          rationaleText.textContent = 'Candidate match (' + (sim * 100).toFixed(1) + '% similarity). Requires manual verification or trace directive.';
+          rationaleText.style.color = 'var(--text-main)';
+          rationaleText.style.fontWeight = 'normal';
+        } else {
+          rationaleText.textContent = 'No matching requirement found above confidence ceiling (< 0.65). Symbol flagged as scope orphan.';
+          rationaleText.style.color = 'var(--text-main)';
+          rationaleText.style.fontWeight = 'normal';
+        }
       }
     }
 
