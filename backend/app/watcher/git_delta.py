@@ -22,6 +22,7 @@ from app.parsers.python_ast import (
     parse_python_source,
     parse_python_symbols,
 )
+from ast_parsers.registry import parse_file as registry_parse_file, parse_source as registry_parse_source
 
 logger = logging.getLogger(__name__)
 
@@ -178,7 +179,11 @@ def get_modified_functions(
     t0 = time.perf_counter()
     path = Path(file_path)
 
-    symbols = parse_python_symbols(path, source_code=source_code)
+    symbols = (
+        registry_parse_source(source_code, file_path=path)
+        if source_code is not None
+        else registry_parse_file(path)
+    )
     delta_ranges = get_git_delta_ranges(path, repo_root=repo_root)
 
     if not delta_ranges:
@@ -300,24 +305,12 @@ def get_staged_hunk_ranges(
 
 
 def _parse_symbols_for_staged_file(file_path: Path) -> list[ParsedSymbol]:
-    """Parse AST symbols for a supported staged file (Python, and TS/JS when parser is available)."""
-    suffix = file_path.suffix.lower()
-    if suffix == ".py":
-        return parse_python_symbols(file_path)
-
-    if suffix in {".ts", ".tsx", ".js", ".jsx"}:
-        try:
-            from app.parsers.ts_ast import parse_ts_symbols  # type: ignore
-
-            return parse_ts_symbols(file_path)
-        except ImportError:
-            logger.debug("TS/JS AST parser not yet installed; skipping %s", file_path.name)
-            return []
-        except Exception as e:
-            logger.debug("TS/JS AST parse failed for %s: %s", file_path.name, e)
-            return []
-
-    return []
+    """Parse AST symbols for a supported staged file via the language registry."""
+    try:
+        return registry_parse_file(file_path)
+    except Exception as e:
+        logger.debug("AST parse failed for %s: %s", file_path.name, e)
+        return []
 
 
 def get_staged_modified_symbols(
