@@ -24,6 +24,7 @@
     "onCommand:rte.installPrecommitHook",
     "onCommand:rte.uninstallPrecommitHook",
     "onCommand:rte.scaffoldStoryFiles",
+    "onCommand:rte.scaffoldAllStories",
     "onCommand:rte.showStoryTraceQuickPick",
     "onView:rte.backlogView",
     "onView:rte.graphView"
@@ -57,6 +58,10 @@
       {
         "command": "rte.scaffoldStoryFiles",
         "title": "RTE: Scaffold Code & Tests from User Story"
+      },
+      {
+        "command": "rte.scaffoldAllStories",
+        "title": "RTE: Scaffold All Unimplemented Sprint Stories"
       },
       {
         "command": "rte.showStoryTraceQuickPick",

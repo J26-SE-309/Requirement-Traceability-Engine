@@ -14,7 +14,7 @@ import * as vscode from "vscode";
 import { TraceApiClient } from "./api/client";
 import { FunctionTraceStatus } from "./api/types";
 import { runPrecommitCheck } from "./commands/precommitCheck";
-import { runScaffoldStoryCommand } from "./commands/scaffoldStory";
+import { runScaffoldAllStoriesCommand, runScaffoldStoryCommand } from "./commands/scaffoldStory";
 import { TraceBacklogPanelProvider } from "./providers/backlogPanel";
 import { TraceGraphPanelProvider } from "./providers/graphPanel";
 import { TraceCodeActionProvider } from "./providers/traceCodeAction";
@@ -266,7 +266,9 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(backlogDisposable);
 
   // Right Sidebar: Active Traceability Sub-Graph Panel
-  const graphProvider = new TraceGraphPanelProvider(context.extensionUri);
+  const graphProvider = new TraceGraphPanelProvider(context.extensionUri, async (storyId) => {
+    await backlogProvider.openStoryTracePopup(storyId);
+  });
   const graphDisposable = vscode.window.registerWebviewViewProvider(
     TraceGraphPanelProvider.viewType,
     graphProvider
@@ -438,6 +440,15 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
   context.subscriptions.push(scaffoldCmd);
+
+  // Command: rte.scaffoldAllStories (Idempotent bulk scaffolding for UNIMPLEMENTED stories)
+  const scaffoldAllCmd = vscode.commands.registerCommand("rte.scaffoldAllStories", async () => {
+    await runScaffoldAllStoriesCommand();
+    codeLensProvider.refresh();
+    backlogProvider.updateBacklog();
+    graphProvider.updateViewport();
+  });
+  context.subscriptions.push(scaffoldAllCmd);
 
   // Command: rte.showStoryDetails (Invoked on clicking CodeLens badges)
   const showDetailsCmd = vscode.commands.registerCommand(
