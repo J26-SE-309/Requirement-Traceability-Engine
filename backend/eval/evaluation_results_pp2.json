@@ -1,0 +1,480 @@
+{
+  "dataset": {
+    "total_pairs": 260,
+    "positive_count": 130,
+    "negative_count": 130,
+    "positive_ratio": 0.5,
+    "repositories": {
+      "auth-gateway": 42,
+      "billing-ledger": 23,
+      "commerce-ts": 100,
+      "infra-ops": 87,
+      "storage-pipeline": 8
+    },
+    "languages": {
+      "python": 160,
+      "typescript": 100
+    },
+    "negative_types": {
+      "assertionless_test": 45,
+      "lexical_distractor": 45,
+      "unrelated": 40
+    }
+  },
+  "thresholds": [
+    0.5,
+    0.6,
+    0.65,
+    0.7,
+    0.8
+  ],
+  "primary_threshold": 0.65,
+  "sla_latency_ms": 50.0,
+  "models": {
+    "Model A (Lexical BM25)": {
+      "pr_auc": 0.7416,
+      "latency": {
+        "mean_ms": 0.175,
+        "p50_ms": 0.128,
+        "p95_ms": 0.283,
+        "min_ms": 0.075,
+        "max_ms": 3.812
+      },
+      "thresholds": {
+        "0.50": {
+          "tp": 88,
+          "fp": 34,
+          "tn": 96,
+          "fn": 42,
+          "precision": 0.7213,
+          "recall": 0.6769,
+          "f1": 0.6984,
+          "fpr": 0.2615,
+          "accuracy": 0.7077,
+          "pr_auc": 0.7416
+        },
+        "0.60": {
+          "tp": 61,
+          "fp": 18,
+          "tn": 112,
+          "fn": 69,
+          "precision": 0.7722,
+          "recall": 0.4692,
+          "f1": 0.5837,
+          "fpr": 0.1385,
+          "accuracy": 0.6654,
+          "pr_auc": 0.7416
+        },
+        "0.65": {
+          "tp": 43,
+          "fp": 16,
+          "tn": 114,
+          "fn": 87,
+          "precision": 0.7288,
+          "recall": 0.3308,
+          "f1": 0.455,
+          "fpr": 0.1231,
+          "accuracy": 0.6038,
+          "pr_auc": 0.7416
+        },
+        "0.70": {
+          "tp": 29,
+          "fp": 12,
+          "tn": 118,
+          "fn": 101,
+          "precision": 0.7073,
+          "recall": 0.2231,
+          "f1": 0.3392,
+          "fpr": 0.0923,
+          "accuracy": 0.5654,
+          "pr_auc": 0.7416
+        },
+        "0.80": {
+          "tp": 5,
+          "fp": 1,
+          "tn": 129,
+          "fn": 125,
+          "precision": 0.8333,
+          "recall": 0.0385,
+          "f1": 0.0735,
+          "fpr": 0.0077,
+          "accuracy": 0.5154,
+          "pr_auc": 0.7416
+        }
+      }
+    },
+    "Model B (Raw Neural)": {
+      "pr_auc": 0.745,
+      "latency": {
+        "mean_ms": 25.196,
+        "p50_ms": 17.336,
+        "p95_ms": 86.006,
+        "min_ms": 7.469,
+        "max_ms": 172.212
+      },
+      "thresholds": {
+        "0.50": {
+          "tp": 117,
+          "fp": 45,
+          "tn": 85,
+          "fn": 13,
+          "precision": 0.7222,
+          "recall": 0.9,
+          "f1": 0.8014,
+          "fpr": 0.3462,
+          "accuracy": 0.7769,
+          "pr_auc": 0.745
+        },
+        "0.60": {
+          "tp": 94,
+          "fp": 37,
+          "tn": 93,
+          "fn": 36,
+          "precision": 0.7176,
+          "recall": 0.7231,
+          "f1": 0.7203,
+          "fpr": 0.2846,
+          "accuracy": 0.7192,
+          "pr_auc": 0.745
+        },
+        "0.65": {
+          "tp": 63,
+          "fp": 23,
+          "tn": 107,
+          "fn": 67,
+          "precision": 0.7326,
+          "recall": 0.4846,
+          "f1": 0.5833,
+          "fpr": 0.1769,
+          "accuracy": 0.6538,
+          "pr_auc": 0.745
+        },
+        "0.70": {
+          "tp": 35,
+          "fp": 11,
+          "tn": 119,
+          "fn": 95,
+          "precision": 0.7609,
+          "recall": 0.2692,
+          "f1": 0.3977,
+          "fpr": 0.0846,
+          "accuracy": 0.5923,
+          "pr_auc": 0.745
+        },
+        "0.80": {
+          "tp": 3,
+          "fp": 1,
+          "tn": 129,
+          "fn": 127,
+          "precision": 0.75,
+          "recall": 0.0231,
+          "f1": 0.0448,
+          "fpr": 0.0077,
+          "accuracy": 0.5077,
+          "pr_auc": 0.745
+        }
+      }
+    },
+    "Model C (Normalized Neural)": {
+      "pr_auc": 0.7551,
+      "latency": {
+        "mean_ms": 27.765,
+        "p50_ms": 18.778,
+        "p95_ms": 83.855,
+        "min_ms": 7.358,
+        "max_ms": 248.132
+      },
+      "thresholds": {
+        "0.50": {
+          "tp": 112,
+          "fp": 38,
+          "tn": 92,
+          "fn": 18,
+          "precision": 0.7467,
+          "recall": 0.8615,
+          "f1": 0.8,
+          "fpr": 0.2923,
+          "accuracy": 0.7846,
+          "pr_auc": 0.7551
+        },
+        "0.60": {
+          "tp": 87,
+          "fp": 30,
+          "tn": 100,
+          "fn": 43,
+          "precision": 0.7436,
+          "recall": 0.6692,
+          "f1": 0.7045,
+          "fpr": 0.2308,
+          "accuracy": 0.7192,
+          "pr_auc": 0.7551
+        },
+        "0.65": {
+          "tp": 54,
+          "fp": 17,
+          "tn": 113,
+          "fn": 76,
+          "precision": 0.7606,
+          "recall": 0.4154,
+          "f1": 0.5373,
+          "fpr": 0.1308,
+          "accuracy": 0.6423,
+          "pr_auc": 0.7551
+        },
+        "0.70": {
+          "tp": 29,
+          "fp": 10,
+          "tn": 120,
+          "fn": 101,
+          "precision": 0.7436,
+          "recall": 0.2231,
+          "f1": 0.3432,
+          "fpr": 0.0769,
+          "accuracy": 0.5731,
+          "pr_auc": 0.7551
+        },
+        "0.80": {
+          "tp": 2,
+          "fp": 0,
+          "tn": 130,
+          "fn": 128,
+          "precision": 1.0,
+          "recall": 0.0154,
+          "f1": 0.0303,
+          "fpr": 0.0,
+          "accuracy": 0.5077,
+          "pr_auc": 0.7551
+        }
+      }
+    },
+    "Model D (Proposed Hybrid RTE)": {
+      "pr_auc": 0.9474,
+      "latency": {
+        "mean_ms": 26.298,
+        "p50_ms": 18.456,
+        "p95_ms": 82.812,
+        "min_ms": 6.719,
+        "max_ms": 263.216
+      },
+      "thresholds": {
+        "0.50": {
+          "tp": 107,
+          "fp": 4,
+          "tn": 126,
+          "fn": 23,
+          "precision": 0.964,
+          "recall": 0.8231,
+          "f1": 0.888,
+          "fpr": 0.0308,
+          "accuracy": 0.8962,
+          "pr_auc": 0.9474
+        },
+        "0.60": {
+          "tp": 86,
+          "fp": 2,
+          "tn": 128,
+          "fn": 44,
+          "precision": 0.9773,
+          "recall": 0.6615,
+          "f1": 0.789,
+          "fpr": 0.0154,
+          "accuracy": 0.8231,
+          "pr_auc": 0.9474
+        },
+        "0.65": {
+          "tp": 54,
+          "fp": 1,
+          "tn": 129,
+          "fn": 76,
+          "precision": 0.9818,
+          "recall": 0.4154,
+          "f1": 0.5838,
+          "fpr": 0.0077,
+          "accuracy": 0.7038,
+          "pr_auc": 0.9474
+        },
+        "0.70": {
+          "tp": 29,
+          "fp": 0,
+          "tn": 130,
+          "fn": 101,
+          "precision": 1.0,
+          "recall": 0.2231,
+          "f1": 0.3648,
+          "fpr": 0.0,
+          "accuracy": 0.6115,
+          "pr_auc": 0.9474
+        },
+        "0.80": {
+          "tp": 2,
+          "fp": 0,
+          "tn": 130,
+          "fn": 128,
+          "precision": 1.0,
+          "recall": 0.0154,
+          "f1": 0.0303,
+          "fpr": 0.0,
+          "accuracy": 0.5077,
+          "pr_auc": 0.9474
+        }
+      }
+    }
+  },
+  "mcnemar_tau_0_65": {
+    "model_d_vs_model_a": {
+      "n01_proposed_only": 46,
+      "n10_baseline_only": 20,
+      "chi2": 9.4697,
+      "chi2_p_value": 0.002089,
+      "exact_p_value": 0.001858,
+      "significant_at_0_05": true
+    },
+    "model_d_vs_model_c": {
+      "n01_proposed_only": 16,
+      "n10_baseline_only": 0,
+      "chi2": 14.0625,
+      "chi2_p_value": 0.000177,
+      "exact_p_value": 3.1e-05,
+      "significant_at_0_05": true
+    }
+  },
+  "repo_breakdown_model_d_tau_0_65": {
+    "auth-gateway": {
+      "support": 42,
+      "tp": 6,
+      "fp": 0,
+      "tn": 30,
+      "fn": 6,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1": 0.6667,
+      "fpr": 0.0,
+      "accuracy": 0.8571,
+      "pr_auc": 0.9392
+    },
+    "billing-ledger": {
+      "support": 23,
+      "tp": 4,
+      "fp": 0,
+      "tn": 15,
+      "fn": 4,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1": 0.6667,
+      "fpr": 0.0,
+      "accuracy": 0.8261,
+      "pr_auc": 1.0
+    },
+    "commerce-ts": {
+      "support": 100,
+      "tp": 23,
+      "fp": 0,
+      "tn": 40,
+      "fn": 37,
+      "precision": 1.0,
+      "recall": 0.3833,
+      "f1": 0.5542,
+      "fpr": 0.0,
+      "accuracy": 0.63,
+      "pr_auc": 0.9984
+    },
+    "infra-ops": {
+      "support": 87,
+      "tp": 16,
+      "fp": 1,
+      "tn": 44,
+      "fn": 26,
+      "precision": 0.9412,
+      "recall": 0.381,
+      "f1": 0.5424,
+      "fpr": 0.0222,
+      "accuracy": 0.6897,
+      "pr_auc": 0.8441
+    },
+    "storage-pipeline": {
+      "support": 8,
+      "tp": 5,
+      "fp": 0,
+      "tn": 0,
+      "fn": 3,
+      "precision": 1.0,
+      "recall": 0.625,
+      "f1": 0.7692,
+      "fpr": 0.0,
+      "accuracy": 0.625,
+      "pr_auc": 1.0
+    }
+  },
+  "negative_category_catch_rates_tau_0_65": {
+    "assertionless_test": {
+      "total": 45,
+      "Model A (Lexical BM25)": {
+        "caught": 29,
+        "false_positives": 16,
+        "catch_rate": 0.6444
+      },
+      "Model B (Raw Neural)": {
+        "caught": 23,
+        "false_positives": 22,
+        "catch_rate": 0.5111
+      },
+      "Model C (Normalized Neural)": {
+        "caught": 29,
+        "false_positives": 16,
+        "catch_rate": 0.6444
+      },
+      "Model D (Proposed Hybrid RTE)": {
+        "caught": 45,
+        "false_positives": 0,
+        "catch_rate": 1.0
+      }
+    },
+    "lexical_distractor": {
+      "total": 45,
+      "Model A (Lexical BM25)": {
+        "caught": 45,
+        "false_positives": 0,
+        "catch_rate": 1.0
+      },
+      "Model B (Raw Neural)": {
+        "caught": 44,
+        "false_positives": 1,
+        "catch_rate": 0.9778
+      },
+      "Model C (Normalized Neural)": {
+        "caught": 44,
+        "false_positives": 1,
+        "catch_rate": 0.9778
+      },
+      "Model D (Proposed Hybrid RTE)": {
+        "caught": 44,
+        "false_positives": 1,
+        "catch_rate": 0.9778
+      }
+    },
+    "unrelated": {
+      "total": 40,
+      "Model A (Lexical BM25)": {
+        "caught": 40,
+        "false_positives": 0,
+        "catch_rate": 1.0
+      },
+      "Model B (Raw Neural)": {
+        "caught": 40,
+        "false_positives": 0,
+        "catch_rate": 1.0
+      },
+      "Model C (Normalized Neural)": {
+        "caught": 40,
+        "false_positives": 0,
+        "catch_rate": 1.0
+      },
+      "Model D (Proposed Hybrid RTE)": {
+        "caught": 40,
+        "false_positives": 0,
+        "catch_rate": 1.0
+      }
+    }
+  },
+  "model_d_error_count_tau_0_65": 77
+}

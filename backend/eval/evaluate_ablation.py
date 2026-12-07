@@ -188,10 +188,40 @@ def _test_ext_for_lang(lang: str) -> str:
     return ".py"
 
 
-def _evaluate_ast_gate(pair: BenchmarkPair) -> tuple[str, bool, str]:
+def _build_symbol_views(sym: Any) -> list[str]:
+    """Build Multi-View Lexical Normalization texts for a parsed symbol."""
+    natural_name = re.sub(r"[_\-]+", " ", re.sub(r"([a-z\d])([A-Z])", r"\1 \2", sym.name)).strip().lower()
+    views: list[str] = []
+    if sym.docstring:
+        doc_clean = " ".join(sym.docstring.split())
+        views.append(f"{natural_name}: {doc_clean}")
+    if sym.normalized_text:
+        views.append(sym.normalized_text)
+    if not views:
+        views.append(natural_name)
+    return list(dict.fromkeys(views))
+
+
+def _multi_view_similarity(embedder: Any, story_vec: Any, symbols: Sequence[Any], fallback_text: str) -> float:
+    """Compute max cosine similarity across Multi-View Lexical Normalized symbol views."""
+    views: list[str] = []
+    for s in symbols:
+        views.extend(_build_symbol_views(s))
+    if not views:
+        views = [fallback_text]
+    best = 0.0
+    for v in dict.fromkeys(views):
+        vec = embedder.embed_single(v)
+        sim = float(calculate_cosine_similarity(story_vec, vec))
+        if sim > best:
+            best = sim
+    return max(0.0, min(1.0, best))
+
+
+def _evaluate_ast_gate(pair: BenchmarkPair) -> tuple[list[Any], bool, str]:
     """Run real AST parser + Call-Graph & Assertion Gate for a pair.
 
-    Returns (normalized_code_text, ast_gate_passed, gate_reason).
+    Returns (parsed_code_symbols, ast_gate_passed, gate_reason).
     """
     code_path = f"src/module{_ext_for_lang(pair.language)}"
     test_path = f"tests/{'test_module.py' if pair.language == 'python' else 'module' + _test_ext_for_lang(pair.language)}"
@@ -199,25 +229,23 @@ def _evaluate_ast_gate(pair: BenchmarkPair) -> tuple[str, bool, str]:
     code_symbols = parse_source(pair.code_snippet, file_path=code_path)
     test_symbols = parse_source(pair.test_snippet, file_path=test_path)
 
-    normalized_text = (
-        " ".join(s.normalized_text for s in code_symbols if s.normalized_text)
-        or pair.code_snippet
-    )
-
     if not code_symbols:
-        return normalized_text, False, "No implementation symbol parsed"
+        return [], False, "No implementation symbol parsed"
 
     asserted_tests = [t for t in test_symbols if t.has_assertions]
     if not asserted_tests:
-        return normalized_text, False, "Assertion gate failed: no assert/expect statements found"
+        return code_symbols, False, "Assertion gate failed: no assert/expect statements found"
 
     linked = False
     for t in asserted_tests:
         for c in code_symbols:
+            owner_cls = c.qualified_name.split(".", 1)[0] if "." in c.qualified_name else ""
             if (
                 c.name in t.called_symbols
+                or (owner_cls and owner_cls in t.called_symbols)
                 or t.name == f"test_{c.name}"
                 or t.name.startswith(f"test_{c.name}")
+                or (owner_cls and t.name.startswith(f"test_{owner_cls}"))
             ):
                 linked = True
                 break
@@ -225,9 +253,9 @@ def _evaluate_ast_gate(pair: BenchmarkPair) -> tuple[str, bool, str]:
             break
 
     if not linked:
-        return normalized_text, False, "Call-graph gate failed: test does not invoke implementation symbol"
+        return code_symbols, False, "Call-graph gate failed: test does not invoke implementation symbol"
 
-    return normalized_text, True, "AST assertion and call-graph gates passed"
+    return code_symbols, True, "AST assertion and call-graph gates passed"
 
 
 def _latency_stats(latencies_ms: Sequence[float]) -> dict[str, float]:
@@ -296,26 +324,20 @@ def run_ablation(
         lat_b.append((time.perf_counter() - t0) * 1000)
         scores_b.append(sim_b)
 
-        # Model C: Normalized Neural (AST lexical normalization + ONNX, no AST gate)
+        # Model C: Normalized Neural (Multi-View Lexical Normalization + ONNX, no AST gate)
         t0 = time.perf_counter()
         code_syms_c = parse_source(
             pair.code_snippet,
             file_path=f"src/module{_ext_for_lang(pair.language)}",
         )
-        norm_text_c = (
-            " ".join(s.normalized_text for s in code_syms_c if s.normalized_text)
-            or pair.code_snippet
-        )
-        norm_vec_c = embedder.embed_single(norm_text_c)
-        sim_c = max(0.0, min(1.0, float(calculate_cosine_similarity(story_vec, norm_vec_c))))
+        sim_c = _multi_view_similarity(embedder, story_vec, code_syms_c, pair.code_snippet)
         lat_c.append((time.perf_counter() - t0) * 1000)
         scores_c.append(sim_c)
 
-        # Model D: Proposed Hybrid RTE (Lexical Normalization + ONNX + AST Call-Graph & Assertion Gate)
+        # Model D: Proposed Hybrid RTE (Multi-View Lexical Normalization + ONNX + AST Call-Graph & Assertion Gate)
         t0 = time.perf_counter()
-        norm_text_d, gate_ok, gate_reason = _evaluate_ast_gate(pair)
-        norm_vec_d = embedder.embed_single(norm_text_d)
-        sim_d = max(0.0, min(1.0, float(calculate_cosine_similarity(story_vec, norm_vec_d))))
+        code_syms_d, gate_ok, gate_reason = _evaluate_ast_gate(pair)
+        sim_d = _multi_view_similarity(embedder, story_vec, code_syms_d, pair.code_snippet)
         lat_d.append((time.perf_counter() - t0) * 1000)
 
         ast_gate_flags.append(gate_ok)

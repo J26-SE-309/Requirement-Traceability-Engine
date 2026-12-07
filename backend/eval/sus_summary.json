@@ -1,0 +1,139 @@
+{
+  "participant_count": 8,
+  "mean": 83.75,
+  "median": 85.0,
+  "std_dev": 7.56,
+  "min": 72.5,
+  "max": 92.5,
+  "bangor_adjective_rating": "Good",
+  "participants": [
+    {
+      "participant_id": "Dev-01",
+      "sus_score": 87.5,
+      "responses": [
+        5,
+        2,
+        4,
+        1,
+        5,
+        2,
+        5,
+        1,
+        4,
+        2
+      ]
+    },
+    {
+      "participant_id": "Dev-02",
+      "sus_score": 80.0,
+      "responses": [
+        4,
+        2,
+        5,
+        2,
+        4,
+        2,
+        4,
+        2,
+        4,
+        1
+      ]
+    },
+    {
+      "participant_id": "Dev-03",
+      "sus_score": 92.5,
+      "responses": [
+        5,
+        1,
+        5,
+        2,
+        4,
+        1,
+        5,
+        1,
+        5,
+        2
+      ]
+    },
+    {
+      "participant_id": "Dev-04",
+      "sus_score": 75.0,
+      "responses": [
+        4,
+        2,
+        4,
+        2,
+        4,
+        2,
+        4,
+        2,
+        4,
+        2
+      ]
+    },
+    {
+      "participant_id": "Dev-05",
+      "sus_score": 87.5,
+      "responses": [
+        5,
+        2,
+        4,
+        1,
+        5,
+        2,
+        4,
+        1,
+        5,
+        2
+      ]
+    },
+    {
+      "participant_id": "Dev-06",
+      "sus_score": 72.5,
+      "responses": [
+        4,
+        3,
+        4,
+        2,
+        4,
+        2,
+        4,
+        2,
+        4,
+        2
+      ]
+    },
+    {
+      "participant_id": "Dev-07",
+      "sus_score": 92.5,
+      "responses": [
+        5,
+        1,
+        4,
+        2,
+        5,
+        1,
+        5,
+        1,
+        4,
+        1
+      ]
+    },
+    {
+      "participant_id": "Dev-08",
+      "sus_score": 82.5,
+      "responses": [
+        4,
+        2,
+        5,
+        1,
+        4,
+        2,
+        4,
+        2,
+        5,
+        2
+      ]
+    }
+  ]
+}
