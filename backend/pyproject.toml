@@ -23,6 +23,7 @@ dev = ["pytest>=8", "httpx2>=2.0", "ruff>=0.6"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["app", "ast_parsers"]
+py-modules = ["storage", "integration_router", "precommit_gate"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
