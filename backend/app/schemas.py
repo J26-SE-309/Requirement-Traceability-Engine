@@ -78,6 +78,33 @@ class StoryTraceRequest(BaseModel):
     file_content: str | None = None
 
 
+class PrecommitRequest(BaseModel):
+    """Request for fast-path native Git pre-commit gate verification."""
+
+    workspace_root: str
+    stories: list[StoryRef] | None = None
+
+
+class PrecommitViolation(BaseModel):
+    """Single staged function violation blocking git commit."""
+
+    file_path: str
+    function_name: str
+    start_line: int = Field(ge=1)
+    status: TraceStatus
+    reason: str
+    suggested_story_id: str | None = None
+
+
+class PrecommitResponse(BaseModel):
+    """Pre-commit verification summary returned to the hook runner."""
+
+    passed: bool
+    elapsed_ms: float
+    checked_functions: int = Field(ge=0)
+    violations: list[PrecommitViolation] = Field(default_factory=list)
+
+
 class StoryRef(BaseModel):
     story_id: str
     user_story: str
