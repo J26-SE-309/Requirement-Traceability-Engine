@@ -9,6 +9,7 @@ from app import __version__
 from app.api import health, trace
 from app.api.v1 import routes
 from app.config import get_settings
+from app.schemas import PrecommitRequest, PrecommitResponse
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,12 @@ def create_app() -> FastAPI:
     )
     app.include_router(health.router)
     app.include_router(routes.router, prefix="/api/v1")
+
+    @app.post("/trace/precommit", response_model=PrecommitResponse, tags=["traceability"])
+    def root_trace_precommit(request: PrecommitRequest) -> PrecommitResponse:
+        """Root fast-path alias for native Git pre-commit hook runner."""
+        return trace.trace_precommit(request)
+
     return app
 
 

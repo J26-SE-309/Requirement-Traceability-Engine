@@ -36,6 +36,9 @@ from app.schemas import (
     GraphRequest,
     GraphResponse,
     LinkedArtifact,
+    PrecommitRequest,
+    PrecommitResponse,
+    PrecommitViolation,
     ScaffoldNamingRequest,
     ScaffoldNamingResponse,
     StoryACCoverage,
@@ -47,7 +50,7 @@ from app.schemas import (
     StoryTraceSummary,
     TraceStatus,
 )
-from app.watcher.git_delta import get_modified_functions
+from app.watcher.git_delta import get_modified_functions, get_staged_modified_symbols
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["traceability"])
@@ -1538,4 +1541,138 @@ def get_story_trace(story_id: str, workspace_path: str | None = None) -> StoryTr
         all_stories=effective_stories,
         functions_to_analyze=functions_to_analyze,
         workspace_path=workspace_path,
+    )
+
+
+def _load_stories_for_workspace(workspace_root: Path) -> list[StoryRef]:
+    """Load sprint stories from workspace .rte/stories.json or stories.json, falling back to defaults."""
+    import json
+
+    for candidate in (workspace_root / ".rte" / "stories.json", workspace_root / "stories.json"):
+        if candidate.exists() and candidate.is_file():
+            try:
+                data = json.loads(candidate.read_text(encoding="utf-8"))
+                if isinstance(data, list) and data:
+                    return [StoryRef(**item) for item in data]
+            except Exception as e:
+                logger.debug("Failed loading stories from %s: %s", candidate, e)
+    return _load_default_stories()
+
+
+def run_precommit_verification(
+    workspace_root: str | Path,
+    stories: list[StoryRef] | None = None,
+) -> PrecommitResponse:
+    """Fast-path pre-commit gate verifying only AST symbols overlapping staged Git hunks."""
+    t0 = time.perf_counter()
+    root = Path(workspace_root).resolve()
+    effective_stories = list(stories) if stories else _load_stories_for_workspace(root)
+
+    overlapping_symbols, staged_files, _ = get_staged_modified_symbols(root)
+    if not overlapping_symbols:
+        return PrecommitResponse(
+            passed=True,
+            elapsed_ms=round((time.perf_counter() - t0) * 1000, 2),
+            checked_functions=0,
+            violations=[],
+        )
+
+    embedder = None
+    story_embeddings: dict[str, Any] = {}
+    if EMBEDDER_AVAILABLE and effective_stories:
+        try:
+            embedder = get_embedder()
+            for st in effective_stories:
+                story_embeddings[st.story_id] = _get_story_embedding(embedder, st)
+        except Exception as e:
+            logger.warning("Story embedding warmup failed during precommit: %s", e)
+
+    # Collect paired test & implementation context only for staged files
+    extra_tests: list[ParsedFunction] = []
+    extra_code: list[ParsedFunction] = []
+    seen_files: set[Path] = set()
+    for sym in overlapping_symbols:
+        if sym.file_path:
+            fp = Path(sym.file_path)
+            if fp not in seen_files:
+                seen_files.add(fp)
+                t_funcs, c_funcs = discover_associated_functions(fp)
+                extra_tests.extend(t_funcs)
+                extra_code.extend(c_funcs)
+    for fp in staged_files:
+        if fp not in seen_files:
+            seen_files.add(fp)
+            t_funcs, c_funcs = discover_associated_functions(fp)
+            extra_tests.extend(t_funcs)
+            extra_code.extend(c_funcs)
+
+    all_context = list(overlapping_symbols) + extra_tests + extra_code
+    test_functions = [f for f in all_context if f.kind == "test"]
+    code_functions = [f for f in all_context if f.kind == "code"]
+
+    violations: list[PrecommitViolation] = []
+    for sym in overlapping_symbols:
+        trace_status, _ = evaluate_function_against_stories(
+            sym,
+            effective_stories,
+            story_embeddings=story_embeddings,
+            available_tests=test_functions,
+            all_context_functions=all_context,
+            embedder=embedder,
+            include_ac_statuses=False,
+        )
+
+        # If a staged test with assertions verifies a linked production function, don't flag it ORPHAN
+        effective_status = trace_status.status
+        suggested_story_id = trace_status.matched_story_id
+        if sym.kind == "test":
+            if not sym.has_assertions:
+                effective_status = "MISSING_TEST"
+            elif effective_status == "ORPHAN":
+                for cf in code_functions:
+                    if is_function_tested_by(sym, cf):
+                        cf_status, cf_story = evaluate_function_against_stories(
+                            cf,
+                            effective_stories,
+                            story_embeddings=story_embeddings,
+                            available_tests=test_functions,
+                            all_context_functions=all_context,
+                            embedder=embedder,
+                            include_ac_statuses=False,
+                        )
+                        if cf_story and cf_status.status != "ORPHAN":
+                            effective_status = "VERIFIED"
+                            suggested_story_id = cf_story.story_id
+                            break
+
+        if effective_status in ("ORPHAN", "MISSING_TEST"):
+            reason = trace_status.rationale
+            if sym.kind == "test" and not sym.has_assertions:
+                reason = "Test function contains no assertions (ast.Assert / pytest.raises)"
+            violations.append(
+                PrecommitViolation(
+                    file_path=_format_story_file_path(sym.file_path, str(root)),
+                    function_name=sym.qualified_name or sym.name,
+                    start_line=max(1, sym.start_line),
+                    status=effective_status,
+                    reason=reason,
+                    suggested_story_id=suggested_story_id,
+                )
+            )
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+    return PrecommitResponse(
+        passed=len(violations) == 0,
+        elapsed_ms=elapsed_ms,
+        checked_functions=len(overlapping_symbols),
+        violations=violations,
+    )
+
+
+@router.post("/trace/precommit", response_model=PrecommitResponse)
+def trace_precommit(request: PrecommitRequest) -> PrecommitResponse:
+    """Fast-path pre-commit gate endpoint checking staged git diff hunks."""
+    return run_precommit_verification(
+        workspace_root=request.workspace_root,
+        stories=request.stories,
     )
