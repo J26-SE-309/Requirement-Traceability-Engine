@@ -166,8 +166,8 @@ def mcnemar_test(preds_a: Sequence[bool], preds_b: Sequence[bool], labels: Seque
         "n01_proposed_only": n01,
         "n10_baseline_only": n10,
         "chi2": round(chi2_stat, 4),
-        "chi2_p_value": round(chi2_p, 6),
-        "exact_p_value": round(exact_p, 6),
+        "chi2_p_value": chi2_p,
+        "exact_p_value": exact_p,
         "significant_at_0_05": exact_p < 0.05,
     }
 
@@ -607,7 +607,7 @@ def _write_markdown_report(
         r = mc[key]
         lines.append(
             f"| {label} | {r['n01_proposed_only']} | {r['n10_baseline_only']} | "
-            f"{r['chi2']:.4f} | {r['exact_p_value']:.6g} | {r['significant_at_0_05']} |"
+            f"{r['chi2']:.4f} | {r['exact_p_value']:.3e} | {r['significant_at_0_05']} |"
         )
 
     lines.extend([
