@@ -21,6 +21,8 @@
     "onCommand:rte.refreshTrace",
     "onCommand:rte.showTraceGraph",
     "onCommand:rte.precommitCheck",
+    "onCommand:rte.installPrecommitHook",
+    "onCommand:rte.uninstallPrecommitHook",
     "onCommand:rte.scaffoldStoryFiles",
     "onCommand:rte.showStoryTraceQuickPick",
     "onView:rte.backlogView",
@@ -39,6 +41,14 @@
       {
         "command": "rte.precommitCheck",
         "title": "RTE: Run Pre-Commit Verification Gate"
+      },
+      {
+        "command": "rte.installPrecommitHook",
+        "title": "RTE: Install Native Git Pre-Commit Gate"
+      },
+      {
+        "command": "rte.uninstallPrecommitHook",
+        "title": "RTE: Uninstall Native Git Pre-Commit Gate"
       },
       {
         "command": "rte.showStoryDetails",
