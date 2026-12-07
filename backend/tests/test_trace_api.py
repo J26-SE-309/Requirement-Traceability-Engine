@@ -319,7 +319,7 @@ def test_cytoscape_graph_interactive_metadata_and_scaffold_generate(client):
     nodes = [el["data"] for el in res.json()["graph"]["elements"] if "source" not in el["data"]]
     by_type = {n["nodeType"]: n for n in nodes}
     assert by_type["story"]["storyId"] == "STORY-101"
-    assert by_type["code"]["filePath"] == "src/auth.py"
+    assert by_type["code"]["filePath"].replace("\\", "/") == "src/auth.py"
     assert by_type["code"]["startLine"] == 2
     assert by_type["code"]["status"] == "VERIFIED"
     assert by_type["test"]["testName"] == "test_authenticate_user"
