@@ -288,3 +288,55 @@ def test_story_trace_summary_verified_missing_and_unimplemented(client):
     assert d3["linked_tests"] == []
     assert d3["ac_coverage"][0]["status"] == "UNIMPLEMENTED"
 
+
+def test_cytoscape_graph_interactive_metadata_and_scaffold_generate(client):
+    """Verify Cytoscape nodes carry interactive metadata and /trace/scaffold/generate synthesizes stubs."""
+    content = (
+        "# Trace: STORY-101\n"
+        "def authenticate_user():\n"
+        "    return True\n"
+        "\n"
+        "# Trace: STORY-101\n"
+        "def test_authenticate_user():\n"
+        "    assert authenticate_user() is True\n"
+    )
+    res = client.post(
+        "/api/v1/trace/graph",
+        json={
+            "file_path": "src/auth.py",
+            "cursor_line": 2,
+            "file_content": content,
+            "stories": [
+                {
+                    "story_id": "STORY-101",
+                    "user_story": "Authenticate user credentials",
+                    "acceptance_criteria": ["Verify credentials"],
+                }
+            ],
+        },
+    )
+    assert res.status_code == 200
+    nodes = [el["data"] for el in res.json()["graph"]["elements"] if "source" not in el["data"]]
+    by_type = {n["nodeType"]: n for n in nodes}
+    assert by_type["story"]["storyId"] == "STORY-101"
+    assert by_type["code"]["filePath"] == "src/auth.py"
+    assert by_type["code"]["startLine"] == 2
+    assert by_type["code"]["status"] == "VERIFIED"
+    assert by_type["test"]["testName"] == "test_authenticate_user"
+    assert by_type["test"]["startLine"] == 6
+
+    gen = client.post(
+        "/api/v1/trace/scaffold/generate",
+        json={
+            "story_id": "STORY-204",
+            "user_story": "As a billing admin, I want invoice tax rounded accurately.",
+            "acceptance_criteria": ["Round calculated tax to two decimal places"],
+        },
+    )
+    assert gen.status_code == 200
+    g = gen.json()
+    assert g["story_id"] == "STORY-204"
+    assert "# Trace: STORY-204" in g["implementation_code"]
+    assert "# TODO:" in g["test_code"]
+    assert len(g["functions"]) == 1
+
