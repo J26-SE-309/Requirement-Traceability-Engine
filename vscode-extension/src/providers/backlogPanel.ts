@@ -100,6 +100,11 @@ export class TraceBacklogPanelProvider implements vscode.WebviewViewProvider {
         return;
       }
 
+      if (message.command === "scaffoldAllStories") {
+        await vscode.commands.executeCommand("rte.scaffoldAllStories");
+        return;
+      }
+
       if (message.command === "scaffoldSingleStory" && typeof message.storyId === "string") {
         await vscode.commands.executeCommand("rte.scaffoldStoryFiles", message.storyId);
         this._storyTraceCache.delete(message.storyId);
@@ -123,6 +128,24 @@ export class TraceBacklogPanelProvider implements vscode.WebviewViewProvider {
 
     await StoryManager.getInstance().reloadStories();
     this.updateBacklog();
+  }
+
+  /**
+   * Focuses the Backlog Sidebar and opens the Story Traceability popup for a story ID
+   * (invoked when tapping a Story node inside the Cytoscape Graph panel).
+   */
+  public async openStoryTracePopup(storyId: string): Promise<void> {
+    await vscode.commands.executeCommand("rte.backlogView.focus");
+    const summary = await this.getStoryTraceSummary(storyId);
+    if (summary && this._view) {
+      void this._view.webview.postMessage({
+        command: "renderStoryTracePopup",
+        payload: {
+          summary,
+          selectedAcId: null,
+        },
+      });
+    }
   }
 
   /**
@@ -1114,6 +1137,26 @@ export class TraceBacklogPanelProvider implements vscode.WebviewViewProvider {
       opacity: 0.65;
       cursor: wait;
     }
+    .scaffold-all-btn {
+      background: var(--btn-bg);
+      color: var(--btn-fg);
+      border: 1px solid transparent;
+      border-radius: 4px;
+      padding: 3px 8px;
+      font-size: 10px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+      white-space: nowrap;
+      transition: background 0.15s ease, opacity 0.15s ease;
+    }
+    .scaffold-all-btn:hover:not(:disabled) {
+      background: var(--btn-hover);
+    }
+    .scaffold-all-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
     .muted-note {
       font-size: 11px;
       color: var(--text-muted);
@@ -1136,6 +1179,9 @@ export class TraceBacklogPanelProvider implements vscode.WebviewViewProvider {
         <span class="header-title">SPRINT BACKLOG</span>
         <span class="count-badge" id="sprint-count-badge">0 Stories</span>
       </div>
+      <button type="button" id="scaffold-all-btn" class="scaffold-all-btn" data-action="scaffold-all-unimplemented" disabled title="No unimplemented stories remaining">
+        ⚡ Scaffold All Unimplemented
+      </button>
     </div>
 
     <div class="search-row">
@@ -1493,6 +1539,15 @@ export class TraceBacklogPanelProvider implements vscode.WebviewViewProvider {
             storyId: storyId
           });
         }
+        return;
+      }
+
+      if (action === 'scaffold-all-unimplemented') {
+        if (!target.disabled) {
+          vscode.postMessage({
+            command: 'scaffoldAllStories'
+          });
+        }
       }
     }
 
@@ -1710,6 +1765,17 @@ export class TraceBacklogPanelProvider implements vscode.WebviewViewProvider {
       if (countMisEl) countMisEl.textContent = String(countMissing);
       const countUnlEl = document.getElementById('count-unlinked');
       if (countUnlEl) countUnlEl.textContent = String(countUnlinked);
+
+      const scaffoldAllBtn = document.getElementById('scaffold-all-btn');
+      if (scaffoldAllBtn) {
+        scaffoldAllBtn.disabled = countUnlinked === 0;
+        scaffoldAllBtn.textContent = countUnlinked > 0
+          ? '⚡ Scaffold All Unimplemented (' + countUnlinked + ')'
+          : '⚡ Scaffold All Unimplemented';
+        scaffoldAllBtn.title = countUnlinked > 0
+          ? 'Idempotently scaffold ' + countUnlinked + ' unimplemented sprint stories'
+          : 'All sprint stories already have linked code';
+      }
 
       let filtered = currentStories;
       if (currentSearchTerm) {

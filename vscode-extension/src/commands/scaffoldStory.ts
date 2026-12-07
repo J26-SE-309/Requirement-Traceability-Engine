@@ -150,6 +150,7 @@ function generateFallbackFiles(
         `    Verify Acceptance Criterion AC-${i + 1}:`,
         `    ${ac}`,
         `    """`,
+        `    # TODO: Add domain-specific assertions for ${story.story_id} AC-${i + 1}`,
         `    result = ${fnName}("valid_sample_input")`,
         `    assert result is not None`,
         `    assert result["status"] == "completed"`,
@@ -204,39 +205,35 @@ function generateFallbackFiles(
   return { implContent, testContent };
 }
 
-/**
- * Scaffolds implementation and test files for a single User Story into the active workspace root.
- */
-export async function scaffoldFilesForStory(
-  story: StoryRef,
-  rootUri: vscode.Uri,
-  openInEditor: boolean = true
-): Promise<{ implUri: vscode.Uri; testUri: vscode.Uri; moduleName: string; confidence: number }> {
+async function _ensureSrcAndTestsDirs(rootUri: vscode.Uri): Promise<{ srcDir: vscode.Uri; testsDir: vscode.Uri }> {
   const srcDir = vscode.Uri.joinPath(rootUri, "src");
   const testsDir = vscode.Uri.joinPath(rootUri, "tests");
 
   await vscode.workspace.fs.createDirectory(srcDir);
   await vscode.workspace.fs.createDirectory(testsDir);
 
-  const srcInit = vscode.Uri.joinPath(srcDir, "__init__.py");
-  const testsInit = vscode.Uri.joinPath(testsDir, "__init__.py");
-  try {
-    await vscode.workspace.fs.readFile(srcInit);
-  } catch {
-    await vscode.workspace.fs.writeFile(srcInit, new Uint8Array());
+  for (const initUri of [
+    vscode.Uri.joinPath(srcDir, "__init__.py"),
+    vscode.Uri.joinPath(testsDir, "__init__.py"),
+  ]) {
+    try {
+      await vscode.workspace.fs.readFile(initUri);
+    } catch {
+      await vscode.workspace.fs.writeFile(initUri, new Uint8Array());
+    }
   }
-  try {
-    await vscode.workspace.fs.readFile(testsInit);
-  } catch {
-    await vscode.workspace.fs.writeFile(testsInit, new Uint8Array());
-  }
+  return { srcDir, testsDir };
+}
 
+async function _buildStoryScaffoldPayload(
+  story: StoryRef
+): Promise<{ moduleName: string; confidence: number; implContent: string; testContent: string; fnNames: string[] }> {
   let moduleName = "";
   let confidence = 0.65;
   let implContent = "";
   let testContent = "";
+  let fnNames: string[] = [];
 
-  // 1. Primary Path: Query local FastAPI INT8 ONNX backend synthesizer
   try {
     const client = TraceApiClient.getInstance();
     const aiRes = await client.generateScaffold({
@@ -249,12 +246,12 @@ export async function scaffoldFilesForStory(
       confidence = aiRes.confidence;
       implContent = aiRes.implementation_code;
       testContent = aiRes.test_code;
+      fnNames = (aiRes.functions || []).map((f) => f.name);
     }
   } catch (err) {
     console.warn("[RTE Scaffolder] Backend AI generation query failed, using local fallback:", err);
   }
 
-  // 2. Fallback Path: If backend is unreachable, use clean dynamic extractor
   if (!implContent || !moduleName) {
     const naming = await resolveProductionModuleName(story);
     moduleName = naming.moduleName;
@@ -262,7 +259,109 @@ export async function scaffoldFilesForStory(
     const fallback = generateFallbackFiles(story, moduleName, confidence);
     implContent = fallback.implContent;
     testContent = fallback.testContent;
+    const criteria = story.acceptance_criteria?.length ? story.acceptance_criteria : [story.user_story];
+    fnNames = criteria.map((ac, i) => deriveDynamicFunctionName(ac, i));
   }
+
+  return { moduleName, confidence, implContent, testContent, fnNames };
+}
+
+function _extractDefBlocks(content: string): Map<string, string> {
+  const blocks = new Map<string, string>();
+  const lines = content.split(/\r?\n/);
+  let currentName: string | null = null;
+  let currentLines: string[] = [];
+  let pendingComment: string[] = [];
+
+  for (const line of lines) {
+    if (line.trim().startsWith("# Trace:") && !currentName) {
+      pendingComment.push(line);
+      continue;
+    }
+    const defMatch = /^(?:async\s+)?def\s+([a-zA-Z0-9_]+)\s*\(/.exec(line);
+    if (defMatch) {
+      if (currentName && currentLines.length > 0) {
+        blocks.set(currentName, currentLines.join("\n").trimEnd());
+      }
+      currentName = defMatch[1];
+      currentLines = [...pendingComment, line];
+      pendingComment = [];
+      continue;
+    }
+    if (currentName) {
+      if (line.length > 0 && !line.startsWith(" ") && !line.startsWith("\t")) {
+        blocks.set(currentName, currentLines.join("\n").trimEnd());
+        currentName = null;
+        currentLines = [];
+      } else {
+        currentLines.push(line);
+      }
+    } else {
+      pendingComment = [];
+    }
+  }
+  if (currentName && currentLines.length > 0) {
+    blocks.set(currentName, currentLines.join("\n").trimEnd());
+  }
+  return blocks;
+}
+
+async function _readTextIfExists(uri: vscode.Uri): Promise<string | null> {
+  try {
+    const raw = await vscode.workspace.fs.readFile(uri);
+    return new TextDecoder().decode(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function _writeIdempotentModule(
+  uri: vscode.Uri,
+  generatedFullText: string,
+  expectedFnNames: string[],
+  extraHeaderLines: string[] = []
+): Promise<boolean> {
+  const existing = await _readTextIfExists(uri);
+  const encoder = new TextEncoder();
+
+  if (existing === null) {
+    await vscode.workspace.fs.writeFile(uri, encoder.encode(generatedFullText));
+    return true;
+  }
+
+  const generatedBlocks = _extractDefBlocks(generatedFullText);
+  const missingBlocks: string[] = [];
+
+  for (const fnName of expectedFnNames) {
+    const existsRegex = new RegExp(`^\\s*(?:async\\s+)?def\\s+${fnName}\\b`, "m");
+    if (!existsRegex.test(existing)) {
+      const blk = generatedBlocks.get(fnName);
+      if (blk) {
+        missingBlocks.push(blk);
+      }
+    }
+  }
+
+  if (missingBlocks.length === 0) {
+    return false;
+  }
+
+  const additions = [...extraHeaderLines, ...missingBlocks].join("\n\n");
+  const updated = `${existing.trimEnd()}\n\n\n${additions}\n`;
+  await vscode.workspace.fs.writeFile(uri, encoder.encode(updated));
+  return true;
+}
+
+/**
+ * Scaffolds implementation and test files for a single User Story into the active workspace root.
+ */
+export async function scaffoldFilesForStory(
+  story: StoryRef,
+  rootUri: vscode.Uri,
+  openInEditor: boolean = true
+): Promise<{ implUri: vscode.Uri; testUri: vscode.Uri; moduleName: string; confidence: number }> {
+  const { srcDir, testsDir } = await _ensureSrcAndTestsDirs(rootUri);
+  const { moduleName, confidence, implContent, testContent } = await _buildStoryScaffoldPayload(story);
 
   const implUri = vscode.Uri.joinPath(srcDir, `${moduleName}.py`);
   const testUri = vscode.Uri.joinPath(testsDir, `test_${moduleName}.py`);
@@ -277,6 +376,112 @@ export async function scaffoldFilesForStory(
   }
 
   return { implUri, testUri, moduleName, confidence };
+}
+
+/**
+ * Idempotently scaffolds a single story without overwriting existing files or duplicating functions.
+ */
+export async function scaffoldFilesForStoryIdempotent(
+  story: StoryRef,
+  rootUri: vscode.Uri
+): Promise<"scaffolded" | "skipped"> {
+  const { srcDir, testsDir } = await _ensureSrcAndTestsDirs(rootUri);
+  const { moduleName, implContent, testContent, fnNames } = await _buildStoryScaffoldPayload(story);
+
+  const implUri = vscode.Uri.joinPath(srcDir, `${moduleName}.py`);
+  const testUri = vscode.Uri.joinPath(testsDir, `test_${moduleName}.py`);
+
+  const implChanged = await _writeIdempotentModule(implUri, implContent, fnNames);
+
+  const testFnNames = fnNames.map((fn) => `test_${fn}`);
+  const existingTest = await _readTextIfExists(testUri);
+  const missingImports =
+    existingTest !== null
+      ? fnNames.filter((fn) => !new RegExp(`\\b${fn}\\b`).test(existingTest))
+      : [];
+  const importHeader =
+    existingTest !== null && missingImports.length > 0
+      ? [`from src.${moduleName} import ${missingImports.join(", ")}`]
+      : [];
+  const testChanged = await _writeIdempotentModule(testUri, testContent, testFnNames, importHeader);
+
+  return implChanged || testChanged ? "scaffolded" : "skipped";
+}
+
+/**
+ * Bulk-scaffolds all UNIMPLEMENTED sprint stories with progress reporting and partial-failure resilience.
+ */
+export async function runScaffoldAllStoriesCommand(): Promise<void> {
+  const rootUri = resolveWorkspaceRootUri();
+  const stories = StoryManager.getInstance().getStories();
+  if (stories.length === 0) {
+    vscode.window.showWarningMessage("No user stories found in sprint backlog (.rte/stories.json).");
+    return;
+  }
+
+  let unimplemented: StoryRef[] = [];
+  try {
+    const coverage = await TraceApiClient.getInstance().getCoverage({
+      workspace_path: rootUri.fsPath,
+      stories,
+    });
+    const covById = new Map(coverage.items.map((it) => [it.story_id, it]));
+    unimplemented = stories.filter((st) => {
+      const cov = covById.get(st.story_id);
+      if (!cov) {
+        return true;
+      }
+      const hasCode = cov.linked_artifacts.some((a) => a.kind === "code");
+      return cov.coverage_pct === 0 && !hasCode;
+    });
+  } catch {
+    unimplemented = stories;
+  }
+
+  if (unimplemented.length === 0) {
+    vscode.window.showInformationMessage("All sprint stories already have linked implementation functions.");
+    return;
+  }
+
+  let scaffolded = 0;
+  let skipped = 0;
+  let failed = 0;
+
+  await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: "RTE Bulk Scaffolder",
+      cancellable: true,
+    },
+    async (progress, token) => {
+      const step = 100 / unimplemented.length;
+      for (let i = 0; i < unimplemented.length; i++) {
+        if (token.isCancellationRequested) {
+          break;
+        }
+        const story = unimplemented[i];
+        progress.report({
+          message: `Scaffolding ${i + 1}/${unimplemented.length}: ${story.story_id}...`,
+          increment: step,
+        });
+        try {
+          const outcome = await scaffoldFilesForStoryIdempotent(story, rootUri);
+          if (outcome === "scaffolded") {
+            scaffolded++;
+          } else {
+            skipped++;
+          }
+        } catch (err) {
+          console.warn(`[RTE Bulk Scaffolder] Failed scaffolding ${story.story_id}:`, err);
+          failed++;
+        }
+      }
+    }
+  );
+
+  vscode.window.showInformationMessage(
+    `Scaffolded ${scaffolded} stories, skipped ${skipped} existing, ${failed} failed`
+  );
 }
 
 /**

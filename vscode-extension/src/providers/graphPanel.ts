@@ -160,7 +160,8 @@ export class TraceGraphPanelProvider implements vscode.WebviewViewProvider {
     if (ext === ".ts" || ext === ".tsx" || ext === ".js" || ext === ".jsx") {
       terminal.sendText(`npx jest "${safeFile}" -t "${safeTest}"`, true);
     } else {
-      terminal.sendText(`pytest "${safeFile}::${safeTest}"`, true);
+      const pytestNode = safeTest.replace(/\./g, "::");
+      terminal.sendText(`pytest "${safeFile}::${pytestNode}"`, true);
     }
   }
 
