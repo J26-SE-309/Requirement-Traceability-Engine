@@ -25,6 +25,11 @@ from app.parsers.python_ast import (
     parse_python_source,
     split_identifier,
 )
+from ast_parsers.registry import (
+    SUPPORTED_EXTENSIONS,
+    parse_file as registry_parse_file,
+    parse_source as registry_parse_source,
+)
 from app.schemas import (
     ACStatus,
     CoverageRequest,
@@ -71,16 +76,16 @@ except Exception as e:
 
 
 def _iter_python_files(root: Path) -> list[Path]:
-    """Walk root directory pruning ignored directories to avoid descending into venv/node_modules."""
+    """Walk root directory pruning ignored dirs and yielding all supported source files."""
     if not root.exists():
         return []
-    py_files: list[Path] = []
+    source_files: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in _SKIP_SCAN_DIRS]
         for fname in filenames:
-            if fname.endswith(".py"):
-                py_files.append(Path(dirpath) / fname)
-    return py_files
+            if Path(fname).suffix.lower() in SUPPORTED_EXTENSIONS:
+                source_files.append(Path(dirpath) / fname)
+    return source_files
 
 
 def _get_workspace_functions(workspace_root: Path) -> list[ParsedFunction]:
@@ -105,21 +110,21 @@ _MAX_FILE_CACHE_SIZE = 512
 _SKIP_SCAN_DIRS = {".git", ".venv", "venv", "node_modules", ".pytest_cache", "__pycache__", "out", "dist"}
 
 
-def _parse_python_file_cached(py_file: Path) -> list[ParsedFunction]:
-    """Parse a Python file with (mtime_ns, size) invalidation to keep workspace scans <50ms."""
+def _parse_python_file_cached(source_file: Path) -> list[ParsedFunction]:
+    """Parse a supported source file with (mtime_ns, size) invalidation to keep workspace scans <50ms."""
     try:
-        resolved = str(py_file.resolve())
-        st = py_file.stat()
+        resolved = str(source_file.resolve())
+        st = source_file.stat()
         cached = _PARSED_FILE_CACHE.get(resolved)
         if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
             return cached[2]
-        funcs = parse_python_file(py_file)
+        funcs = registry_parse_file(source_file)
         if len(_PARSED_FILE_CACHE) >= _MAX_FILE_CACHE_SIZE:
             _PARSED_FILE_CACHE.clear()
         _PARSED_FILE_CACHE[resolved] = (st.st_mtime_ns, st.st_size, funcs)
         return funcs
     except Exception:
-        return parse_python_file(py_file)
+        return registry_parse_file(source_file)
 
 
 def _get_cached_embedding(embedder: Any, text: str) -> Any:
@@ -158,33 +163,33 @@ def _collect_functions_for_analysis(
             funcs, _ = get_modified_functions(p, source_code=file_content)
             return funcs
         if file_content is not None:
-            return parse_python_source(file_content, file_path=str(p))
-        return parse_python_file(p)
+            return registry_parse_source(file_content, file_path=str(p))
+        return registry_parse_file(p)
 
     functions: list[ParsedFunction] = []
     target_resolved = Path(target_file).resolve() if target_file else None
 
     if workspace_path:
         w_path = Path(workspace_path)
-        for py_file in _iter_python_files(w_path):
-            if target_resolved and file_content is not None and py_file.resolve() == target_resolved:
-                functions.extend(parse_python_source(file_content, file_path=str(py_file)))
+        for src_file in _iter_python_files(w_path):
+            if target_resolved and file_content is not None and src_file.resolve() == target_resolved:
+                functions.extend(registry_parse_source(file_content, file_path=str(src_file)))
             else:
-                functions.extend(_parse_python_file_cached(py_file))
+                functions.extend(_parse_python_file_cached(src_file))
     else:
         for search_dir in [REPO_ROOT / "backend" / "app", REPO_ROOT / "backend" / "tests"]:
-            for py_file in _iter_python_files(search_dir):
-                if target_resolved and file_content is not None and py_file.resolve() == target_resolved:
-                    functions.extend(parse_python_source(file_content, file_path=str(py_file)))
+            for src_file in _iter_python_files(search_dir):
+                if target_resolved and file_content is not None and src_file.resolve() == target_resolved:
+                    functions.extend(registry_parse_source(file_content, file_path=str(src_file)))
                 else:
-                    functions.extend(_parse_python_file_cached(py_file))
+                    functions.extend(_parse_python_file_cached(src_file))
 
     if target_file and file_content is not None:
         already_included = any(
             Path(f.file_path).resolve() == target_resolved for f in functions if f.file_path
         ) if target_resolved else False
         if not already_included:
-            functions.extend(parse_python_source(file_content, file_path=target_file))
+            functions.extend(registry_parse_source(file_content, file_path=target_file))
 
     return functions
 
@@ -730,9 +735,9 @@ def coverage(request: CoverageRequest) -> CoverageResponse:
             functions_to_analyze = funcs
         else:
             if request.file_content:
-                functions_to_analyze = parse_python_source(request.file_content, file_path=str(p))
+                functions_to_analyze = registry_parse_source(request.file_content, file_path=str(p))
             else:
-                functions_to_analyze = parse_python_file(p)
+                functions_to_analyze = registry_parse_file(p)
     elif request.workspace_path:
         w_path = Path(request.workspace_path)
         for py_file in _iter_python_files(w_path):
@@ -819,14 +824,43 @@ def discover_associated_functions(p: Path) -> tuple[list[ParsedFunction], list[P
     extra_code: list[ParsedFunction] = []
 
     stem = p.stem
+    suffix = p.suffix.lower()
     parent = p.parent
 
     test_candidates: list[Path] = []
     code_candidates: list[Path] = []
 
-    is_test_file = stem.startswith("test_") or stem.endswith("_test") or "tests" in p.parts
+    is_ts_js = suffix in {".ts", ".tsx", ".js", ".jsx"}
+    is_test_file = (
+        stem.startswith("test_")
+        or stem.endswith("_test")
+        or stem.endswith(".test")
+        or stem.endswith(".spec")
+        or "tests" in p.parts
+        or "__tests__" in p.parts
+    )
 
-    if not is_test_file:
+    if is_ts_js:
+        if not is_test_file:
+            for ext in (suffix, ".ts", ".tsx", ".js", ".jsx"):
+                for tag in ("test", "spec"):
+                    test_candidates.extend([
+                        parent.parent / "tests" / f"{stem}.{tag}{ext}",
+                        parent.parent / "__tests__" / f"{stem}.{tag}{ext}",
+                        parent / "tests" / f"{stem}.{tag}{ext}",
+                        parent / "__tests__" / f"{stem}.{tag}{ext}",
+                        parent / f"{stem}.{tag}{ext}",
+                    ])
+        else:
+            raw_name = re.sub(r"\.(?:test|spec)$", "", stem)
+            for ext in (suffix, ".ts", ".tsx", ".js", ".jsx"):
+                code_candidates.extend([
+                    parent.parent / "src" / f"{raw_name}{ext}",
+                    parent / "src" / f"{raw_name}{ext}",
+                    parent.parent / f"{raw_name}{ext}",
+                    parent / f"{raw_name}{ext}",
+                ])
+    elif not is_test_file:
         test_candidates.extend([
             parent.parent / "tests" / f"test_{stem}.py",
             parent / "tests" / f"test_{stem}.py",
@@ -847,37 +881,45 @@ def discover_associated_functions(p: Path) -> tuple[list[ParsedFunction], list[P
             parent / f"{raw_name}.py",
         ])
 
-    for tc in test_candidates:
+    for tc in dict.fromkeys(test_candidates):
         if tc.exists() and tc.is_file():
             try:
-                extra_tests.extend(parse_python_file(tc))
+                extra_tests.extend(_parse_python_file_cached(tc))
             except Exception as e:
                 logger.debug("Failed parsing test candidate %s: %s", tc, e)
 
-    for cc in code_candidates:
+    for cc in dict.fromkeys(code_candidates):
         if cc.exists() and cc.is_file():
             try:
-                extra_code.extend(parse_python_file(cc))
+                extra_code.extend(_parse_python_file_cached(cc))
             except Exception as e:
                 logger.debug("Failed parsing code candidate %s: %s", cc, e)
 
     if not extra_tests and not is_test_file:
-        tests_dir = parent.parent / "tests" if (parent.parent / "tests").exists() else (parent / "tests" if (parent / "tests").exists() else None)
+        tests_dir = (
+            parent.parent / "tests"
+            if (parent.parent / "tests").exists()
+            else (
+                parent / "tests"
+                if (parent / "tests").exists()
+                else (parent / "__tests__" if (parent / "__tests__").exists() else None)
+            )
+        )
         if tests_dir and tests_dir.is_dir():
-            for tf in tests_dir.glob("test_*.py"):
-                if tf.is_file() and tf != p:
+            for tf in _iter_python_files(tests_dir):
+                if tf != p:
                     try:
-                        extra_tests.extend(parse_python_file(tf))
+                        extra_tests.extend(_parse_python_file_cached(tf))
                     except Exception:
                         pass
 
     if not extra_code and is_test_file:
         src_dir = parent.parent / "src" if (parent.parent / "src").exists() else (parent / "src" if (parent / "src").exists() else None)
         if src_dir and src_dir.is_dir():
-            for cf in src_dir.glob("*.py"):
-                if cf.is_file() and cf.name != "__init__.py" and cf != p:
+            for cf in _iter_python_files(src_dir):
+                if cf.name != "__init__.py" and cf != p:
                     try:
-                        extra_code.extend(parse_python_file(cf))
+                        extra_code.extend(_parse_python_file_cached(cf))
                     except Exception:
                         pass
 
@@ -897,9 +939,9 @@ def trace_file(request: FileTraceRequest) -> FileTraceResponse:
         functions, _ = get_modified_functions(p, source_code=request.file_content)
     else:
         if request.file_content is not None:
-            functions = parse_python_source(request.file_content, file_path=str(p))
+            functions = registry_parse_source(request.file_content, file_path=str(p))
         else:
-            functions = parse_python_file(p)
+            functions = registry_parse_file(p)
 
     effective_stories = request.stories or _load_default_stories()
 
@@ -952,9 +994,9 @@ def trace_graph(request: GraphRequest) -> GraphResponse:
     p = Path(request.file_path)
 
     if request.file_content is not None:
-        functions = parse_python_source(request.file_content, file_path=str(p))
+        functions = registry_parse_source(request.file_content, file_path=str(p))
     else:
-        functions = parse_python_file(p)
+        functions = registry_parse_file(p)
 
     active_func: ParsedFunction | None = None
     for f in functions:
