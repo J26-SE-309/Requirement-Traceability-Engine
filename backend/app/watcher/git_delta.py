@@ -327,27 +327,27 @@ def get_staged_modified_symbols(
     """Isolate ONLY AST symbols overlapping staged Git hunks across supported files."""
     t0 = time.perf_counter()
     root = Path(repo_root).resolve()
-    staged_files = get_staged_files(root, timeout_sec=timeout_sec)
-    if not staged_files:
+    hunks_by_rel = get_staged_hunk_ranges(root, timeout_sec=timeout_sec)
+    if not hunks_by_rel:
         return [], [], round((time.perf_counter() - t0) * 1000, 2)
 
-    hunks_by_rel = get_staged_hunk_ranges(root, staged_files, timeout_sec=timeout_sec)
+    staged_files: list[Path] = []
     overlapping_symbols: list[ParsedSymbol] = []
 
-    for abs_path in staged_files:
+    for rel_posix, ranges in hunks_by_rel.items():
+        p = Path(rel_posix)
+        if p.suffix.lower() not in SUPPORTED_STAGED_EXTENSIONS:
+            continue
+        if any(part in _SKIP_STAGED_DIRS for part in p.parts):
+            continue
+
+        abs_path = (root / p).resolve()
         if not abs_path.exists() or not abs_path.is_file():
             continue
-        try:
-            rel_posix = abs_path.relative_to(root).as_posix()
-        except ValueError:
-            rel_posix = abs_path.as_posix()
+        staged_files.append(abs_path)
 
         symbols = _parse_symbols_for_staged_file(abs_path)
-        if not symbols:
-            continue
-
-        ranges = hunks_by_rel.get(rel_posix, [])
-        if ranges:
+        if symbols and ranges:
             overlapping_symbols.extend(filter_symbols_by_delta(symbols, ranges))
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
