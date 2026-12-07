@@ -38,12 +38,15 @@ from app.schemas import (
     FileTraceRequest,
     FileTraceResponse,
     FunctionTraceStatus,
+    GeneratedFunctionSpec,
     GraphRequest,
     GraphResponse,
     LinkedArtifact,
     PrecommitRequest,
     PrecommitResponse,
     PrecommitViolation,
+    ScaffoldGenerateRequest,
+    ScaffoldGenerateResponse,
     ScaffoldNamingRequest,
     ScaffoldNamingResponse,
     StoryACCoverage,
@@ -1171,6 +1174,11 @@ def trace_graph(request: GraphRequest) -> GraphResponse:
             "id": f"story_{story_id}",
             "label": story_label,
             "type": "story",
+            "nodeType": "story",
+            "storyId": story_id,
+            "filePath": "",
+            "startLine": 1,
+            "testName": "",
             "status": "active" if story_id != "UNLINKED" else "orphan",
         }
     })
@@ -1200,10 +1208,15 @@ def trace_graph(request: GraphRequest) -> GraphResponse:
             "name": prod_name,
             "label": f"fn {prod_name}()\n[{impl_status}]",
             "type": "function",
+            "nodeType": "code",
+            "storyId": story_id,
             "status": impl_status,
             "kind": "code",
             "file_path": prod_file_path,
+            "filePath": prod_file_path,
             "line_start": prod_line,
+            "startLine": prod_line,
+            "testName": "",
             "symbol_name": prod_name,
         }
     })
@@ -1261,9 +1274,14 @@ def trace_graph(request: GraphRequest) -> GraphResponse:
             "name": test_symbol,
             "label": test_label,
             "type": "test",
+            "nodeType": "test",
+            "storyId": story_id,
             "status": test_status,
             "file_path": test_file_path,
+            "filePath": test_file_path,
             "line_start": test_line,
+            "startLine": test_line,
+            "testName": test_symbol,
             "symbol_name": test_symbol,
         }
     })
@@ -1380,6 +1398,150 @@ def scaffold_naming(request: ScaffoldNamingRequest) -> ScaffoldNamingResponse:
         test_file=f"tests/test_{best_name}.py",
         confidence=round(best_sim, 4),
         top_candidates=top_cands,
+    )
+
+
+_SCAFFOLD_STOP_WORDS = frozenset({
+    "a", "an", "the", "and", "or", "with", "for", "to", "of", "in", "on", "at",
+    "by", "from", "as", "so", "that", "i", "want", "is", "be", "user", "system",
+    "customer", "platform", "when", "if", "upon", "using", "based", "through",
+})
+_SCAFFOLD_VERBS = frozenset({
+    "validate", "verify", "check", "authenticate", "authorize", "enforce", "reject",
+    "calculate", "compute", "round", "aggregate", "estimate", "extract", "parse",
+    "resolve", "identify", "query", "fetch", "get", "cache", "store", "persist",
+    "record", "write", "serialize", "capture", "generate", "create", "initiate",
+    "issue", "establish", "broadcast", "dispatch", "stream", "replay", "process",
+    "apply", "complete", "assemble", "execute", "delete", "invalidate", "sanitize",
+    "hash", "support", "export", "track", "reserve", "index", "format",
+})
+
+
+def _derive_scaffold_fn_name(ac_text: str, index: int) -> str:
+    clean = re.sub(r"^AC-\d+:\s*", "", ac_text, flags=re.IGNORECASE).strip().lower()
+    tokens = [t for t in re.findall(r"[a-z0-9]+", clean) if t]
+    verbs = [t for t in tokens if t in _SCAFFOLD_VERBS]
+    nouns = [
+        t for t in tokens
+        if t not in _SCAFFOLD_VERBS and t not in _SCAFFOLD_STOP_WORDS and len(t) > 2 and not t.isdigit()
+    ]
+    primary_verb = verbs[0] if verbs else "process"
+    target_nouns = nouns[:2]
+    fn_name = f"{primary_verb}_{'_'.join(target_nouns)}" if target_nouns else f"{primary_verb}_step_{index + 1}"
+    if fn_name[0].isdigit():
+        fn_name = f"fn_{fn_name}"
+    return fn_name
+
+
+@router.post("/scaffold/generate", response_model=ScaffoldGenerateResponse)
+@router.post("/trace/scaffold/generate", response_model=ScaffoldGenerateResponse)
+def scaffold_generate(request: ScaffoldGenerateRequest) -> ScaffoldGenerateResponse:
+    """Synthesize typed Python implementation stubs and pytest verification suites for a story."""
+    naming = scaffold_naming(
+        ScaffoldNamingRequest(
+            story_id=request.story_id,
+            user_story=request.user_story,
+            acceptance_criteria=request.acceptance_criteria,
+        )
+    )
+    criteria = request.acceptance_criteria or [request.user_story]
+    specs: list[GeneratedFunctionSpec] = []
+    impl_blocks: list[str] = []
+    test_blocks: list[str] = []
+    seen_names: set[str] = set()
+
+    for idx, ac in enumerate(criteria):
+        fn_name = _derive_scaffold_fn_name(ac, idx)
+        if fn_name in seen_names:
+            fn_name = f"{fn_name}_{idx + 1}"
+        seen_names.add(fn_name)
+
+        sig = f"def {fn_name}(payload: Optional[Any] = 'default_input') -> Dict[str, Any]:"
+        specs.append(
+            GeneratedFunctionSpec(
+                name=fn_name,
+                criterion=ac,
+                signature=sig,
+                description=f"Implement AC-{idx + 1}: {ac}",
+            )
+        )
+        impl_blocks.append(
+            "\n".join([
+                f"# Trace: {request.story_id}",
+                f"def {fn_name}(payload: Optional[Any] = \"default_input\") -> Dict[str, Any]:",
+                "    \"\"\"",
+                f"    Acceptance Criterion AC-{idx + 1}:",
+                f"    {ac}",
+                "    \"\"\"",
+                "    if payload is None:",
+                "        raise ValueError(\"Input payload cannot be None\")",
+                "    return {",
+                f"        \"story_id\": \"{request.story_id}\",",
+                f"        \"criterion_index\": {idx + 1},",
+                "        \"status\": \"completed\",",
+                "        \"verified\": True,",
+                "    }",
+            ])
+        )
+        test_blocks.append(
+            "\n".join([
+                f"# Trace: {request.story_id}",
+                f"def test_{fn_name}():",
+                "    \"\"\"",
+                f"    Verify Acceptance Criterion AC-{idx + 1}:",
+                f"    {ac}",
+                "    \"\"\"",
+                f"    # TODO: Add domain-specific assertions for {request.story_id} AC-{idx + 1}",
+                f"    result = {fn_name}(\"valid_sample_input\")",
+                "    assert result is not None",
+                f"    assert result[\"story_id\"] == \"{request.story_id}\"",
+                "    assert result[\"verified\"] is True",
+            ])
+        )
+
+    impl_code = "\n".join([
+        "\"\"\"",
+        f"Production Module: {naming.implementation_file}",
+        f"Traced to {request.story_id} (confidence: {naming.confidence * 100:.1f}%).",
+        "",
+        "User Story:",
+        request.user_story,
+        "\"\"\"",
+        "",
+        "from __future__ import annotations",
+        "from typing import Any, Dict, Optional",
+        "",
+        "",
+        "\n\n\n".join(impl_blocks),
+        "",
+    ])
+    imports_list = "\n".join(f"    {sp.name}," for sp in specs)
+    test_code = "\n".join([
+        "\"\"\"",
+        f"Unit test suite for {request.story_id}.",
+        f"Tests implementation in {naming.implementation_file}.",
+        "\"\"\"",
+        "",
+        "from __future__ import annotations",
+        "import pytest",
+        f"from src.{naming.module_name} import (",
+        imports_list,
+        ")",
+        "",
+        "",
+        "\n\n\n".join(test_blocks),
+        "",
+    ])
+
+    return ScaffoldGenerateResponse(
+        story_id=request.story_id,
+        module_name=naming.module_name,
+        implementation_file=naming.implementation_file,
+        test_file=naming.test_file,
+        implementation_code=impl_code,
+        test_code=test_code,
+        functions=specs,
+        confidence=naming.confidence,
     )
 
 

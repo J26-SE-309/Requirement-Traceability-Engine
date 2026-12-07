@@ -147,6 +147,11 @@ export interface CytoscapeElementData {
   name?: string;
   label?: string;
   type?: "story" | "function" | "test";
+  nodeType?: "story" | "code" | "test";
+  storyId?: string;
+  filePath?: string;
+  startLine?: number;
+  testName?: string;
   status?: string;
   kind?: string;
   source?: string;
