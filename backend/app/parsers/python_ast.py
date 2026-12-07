@@ -21,7 +21,7 @@ TRACE_DIRECTIVE_PATTERN = re.compile(
 )
 
 TEST_FILE_PATTERN = re.compile(
-    r"(^|[/\\])(tests?|unit_tests?|integration_tests?)[/\\]|(^|[/\\])test_.*\.py$|_test\.py$",
+    r"(^|[/\\])(tests?|unit_tests?|integration_tests?)[/\\]|(^|[/\\])test_[^/\\]*\.py$|_test\.py$",
     re.IGNORECASE,
 )
 
